@@ -12,6 +12,6 @@ function __fzf_helper
 
     if test -n "$selected"
         set -l path (realpath "$selected")
-        eval "$action $path"
+        eval "$action '$path'"
     end
 end
