@@ -40,20 +40,20 @@ return {
     ---@type avante.Config
     opts = {
         -- Primary provider used in agentic mode and planning phase
-        provider = "ollama",
+        provider = "lmstudio",
         -- Mode for interaction: "agentic" (tools) or "legacy" (planning)
-        mode = "legacy",
-        providers = {
-            ollama = {
-                endpoint = "http://192.168.1.156:11434",
-                model = "qwen3-coder-next:q4_K_M",
-                timeout = 30000, -- milliseconds
-                extra_request_body = {
-                    temperature = 0.75,
-                    max_tokens = 64000,
-                },
+    },
+    mode = "agentic",
+    provider = "lmstudio",
+    providers = {
+        lmstudio = {
+            __inherited_from = "openai",
+            endpoint = "http://127.0.0.1:1234",
+            model = "qwen/qwen3.6-35b-a3b",
+            extra_request_body = {
+                max_tokens = 262144,
             },
-
+            api_key_name = "LM_API_KEY",
         },
     },
 }

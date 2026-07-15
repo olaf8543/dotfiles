@@ -34,7 +34,7 @@ return {
                 auto_show_delay_ms = 200,
             },
             ghost_text = {
-                enabled = false,
+                enabled = true,
             },
         },
 
@@ -46,6 +46,7 @@ return {
             -- with blink.compat
             compat = {},
             default = { "lsp", "path", "snippets", "buffer" },
+
         },
 
         cmdline = {
