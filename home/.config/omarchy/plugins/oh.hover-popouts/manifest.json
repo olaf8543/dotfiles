@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "oh.hover-popouts",
+  "name": "Hover Popouts",
+  "version": "1.0.0",
+  "author": "oh",
+  "description": "Opens bar panels on hover and keeps them open while the cursor is on them",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Hover Popouts",
+    "description": "Invisible widget: makes the other bar widgets' panels open on hover",
+    "category": "System",
+    "allowMultiple": false
+  }
+}

@@ -1,0 +1,23 @@
+#!/bin/bash
+
+# Launch the omarchified caelestia-shell (built from ~/shell) as a second
+# Quickshell instance next to omarchy-shell. IPC goes through
+# `qs -p ~/shell ipc ...`, not the caelestia CLI's `caelestia shell` (that
+# targets the AUR-installed config).
+
+set -euo pipefail
+
+SHELL_DIR="$HOME/shell"
+
+if pgrep -f "^qs -p $SHELL_DIR" > /dev/null; then
+  echo "caelestia-shell-omarchy is already running" >&2
+  exit 0
+fi
+
+# Refresh the scheme in case themes changed while the shell was not running.
+"$HOME/.local/bin/omarchy-caelestia-scheme" || true
+
+export CAELESTIA_LIB_DIR="$SHELL_DIR/build/lib"
+export QML2_IMPORT_PATH="$SHELL_DIR/build/qml:${QML2_IMPORT_PATH:-}"
+
+exec systemd-cat -t caelestia-shell -- qs -p "$SHELL_DIR" -n

@@ -1,0 +1,93 @@
+# rsync exclude patterns, applied to every COPY-mode manifest entry in both
+# directions. Link-mode paths are never rsynced, so these patterns do not reach
+# them -- .gitignore is what guards those. Keep the credential patterns in the
+# two files in sync.
+#
+# Two jobs: keep build output and caches out of the repo, and keep credentials
+# out of it entirely. Anything matched here is neither pulled nor installed, so
+# a secret listed below can never reach the repo even by accident.
+#
+# Pattern anchoring, as rsync defines it:
+#   - a pattern with no slash matches that BASENAME at any depth
+#   - a pattern starting with `/` anchors to the root of the tracked path it is
+#     being applied to -- `/ign/gmessagesd/gmessagesd` means
+#     `shell/ign/gmessagesd/gmessagesd`, because `shell` is the tracked path
+#   - a trailing `/` matches directories only
+
+# --- Build output, caches, scratch --------------------------------------------
+build/
+.cache/
+__pycache__/
+node_modules/
+.direnv/
+target/
+.scratch/
+logs/
+*.log
+*.o
+*.so
+*.pyc
+*.swp
+
+# --- Nested git checkouts -------------------------------------------------------
+# Vendoring a tree that still has its own .git would make git treat it as an
+# unregistered submodule, and the clone on the next machine would come out
+# empty. The files are copied; the history is not. Where each vendored tree came
+# from is recorded in packages/vendored-git-origins.txt.
+.git/
+
+# --- Editor and tool state ----------------------------------------------------
+.qmlls.ini
+compile_commands.json
+.DS_Store
+
+# --- Timestamped backups this machine already made -----------------------------
+*.bak
+*.bak.*
+*.orig
+*.rej
+*.old
+
+# --- Compiled artifacts, rebuilt by install.d/40-build.sh ----------------------
+/ign/gmessagesd/gmessagesd
+
+# --- Vendored binaries owned by a package manager, not by this repo ------------
+# uv installs itself; golangci-lint comes from a Go install. Anchored, so they
+# only match inside `.local/bin`.
+/uv
+/uvx
+/golangci-lint-v1
+
+# --- Credentials and machine-local state: never copy either way ----------------
+.ssh/
+.secrets/
+gws-omarchy-calendar/
+gcloud/
+linear-api/
+hosts.yml
+credentials*
+client_secret*
+token_cache*
+token.json
+*.token
+session.json
+cookies*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+.netrc
+
+# Go's telemetry upload token. Machine-local, and not config.
+/telemetry/
+
+# --- Shell and clipboard history --------------------------------------------------
+# Not configuration, and the contents are whatever you last typed or copied.
+history.txt
+fish_history
+*_history
+clipboard_history.json
+tmp_files/
+
+# --- Runtime junk ---------------------------------------------------------------
+trash-*/

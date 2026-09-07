@@ -1,0 +1,254 @@
+{
+    "appearance": {
+        "transparency": {
+            "enabled": true
+        }
+    },
+    "background": {
+        "enabled": false
+    },
+    "bar": {
+        "clock": {
+            "background": true,
+            "showDate": true,
+            "showIcon": true
+        },
+        "entries": [
+            {
+                "enabled": true,
+                "id": "logo"
+            },
+            {
+                "enabled": true,
+                "id": "workspaces"
+            },
+            {
+                "enabled": true,
+                "id": "minimized"
+            },
+            {
+                "enabled": true,
+                "id": "spacer"
+            },
+            {
+                "enabled": true,
+                "id": "clock"
+            },
+            {
+                "enabled": true,
+                "id": "spacer"
+            },
+            {
+                "enabled": true,
+                "id": "tray"
+            },
+            {
+                "enabled": true,
+                "id": "statusIcons"
+            },
+            {
+                "enabled": true,
+                "id": "power"
+            }
+        ],
+        "popouts": {
+            "activeWindow": false
+        },
+        "statusIcons": [
+            {
+                "enabled": false,
+                "id": "lockStatus"
+            },
+            {
+                "enabled": true,
+                "id": "audio"
+            },
+            {
+                "enabled": false,
+                "id": "microphone"
+            },
+            {
+                "enabled": false,
+                "id": "kbLayout"
+            },
+            {
+                "enabled": true,
+                "id": "network"
+            },
+            {
+                "enabled": true,
+                "id": "bluetooth"
+            },
+            {
+                "enabled": true,
+                "id": "battery"
+            }
+        ],
+        "workspaces": {
+            "showWindows": false,
+            "showWindowsOnSpecialWorkspaces": false,
+            "windowIcons": [
+                {
+                    "icon": "sports_esports",
+                    "regex": "steam(_app_(default|[0-9]+))?"
+                },
+                {
+                    "flags": "i",
+                    "icon": "music_note",
+                    "regex": "(youtube[- ]?music.*|ytmdesktop.*)"
+                }
+            ]
+        }
+    },
+    "border": {
+        "rounding": 5,
+        "smoothing": 18
+    },
+    "general": {
+        "apps": {
+            "terminal": [
+                "alacritty"
+            ]
+        },
+        "battery": {
+            "warnLevels": [
+            ]
+        },
+        "idle": {
+            "lockBeforeSleep": false,
+            "timeouts": [
+            ]
+        }
+    },
+    "launcher": {
+        "actionPrefix": ">",
+        "actions": [
+            {
+                "command": [
+                    "autocomplete",
+                    "calc"
+                ],
+                "description": "Do simple math equations (powered by Qalc)",
+                "icon": "calculate",
+                "name": "Calculator"
+            },
+            {
+                "command": [
+                    "omarchy-menu",
+                    "toggle"
+                ],
+                "description": "Open the omarchy menu",
+                "icon": "menu",
+                "name": "Omarchy"
+            },
+            {
+                "command": [
+                    "omarchy-menu",
+                    "toggle",
+                    "theme"
+                ],
+                "description": "Change the omarchy theme",
+                "icon": "palette",
+                "name": "Theme"
+            },
+            {
+                "command": [
+                    "omarchy-menu",
+                    "toggle",
+                    "background"
+                ],
+                "description": "Switch the omarchy background",
+                "icon": "image",
+                "name": "Background"
+            },
+            {
+                "command": [
+                    "omarchy-menu",
+                    "toggle",
+                    "capture"
+                ],
+                "description": "Screenshots, recordings and OCR",
+                "icon": "photo_camera",
+                "name": "Capture"
+            },
+            {
+                "command": [
+                    "omarchy-menu",
+                    "toggle",
+                    "system"
+                ],
+                "description": "Omarchy system menu (lock, updates, setup)",
+                "icon": "settings",
+                "name": "System"
+            },
+            {
+                "command": [
+                    "omarchy-menu-keybindings"
+                ],
+                "description": "Show the keybindings cheatsheet",
+                "icon": "keyboard",
+                "name": "Keybindings"
+            },
+            {
+                "command": [
+                    "qs",
+                    "-p",
+                    "/home/oh/shell",
+                    "ipc",
+                    "call",
+                    "nexus",
+                    "open"
+                ],
+                "description": "Open the caelestia shell settings (nexus)",
+                "icon": "tune",
+                "name": "Shell settings"
+            }
+        ],
+        "enabled": true,
+        "showOnHover": false,
+        "useFuzzy": {
+            "apps": true
+        },
+        "vimKeybinds": true
+    },
+    "lock": {
+        "enabled": false
+    },
+    "services": {
+        "playerAliases": [
+            {
+                "from": "com.github.th_ch.youtube_music",
+                "to": "YT Music"
+            },
+            {
+                "from": "YouTube Music Desktop App",
+                "to": "YT Music"
+            }
+        ]
+    },
+    "session": {
+        "commands": {
+            "hibernate": [
+                "suspend"
+            ],
+            "logout": [
+                "omarchy-system-logout"
+            ],
+            "reboot": [
+                "omarchy-system-reboot"
+            ],
+            "shutdown": [
+                "omarchy-system-shutdown"
+            ]
+        },
+        "icons": {
+            "hibernate": "bedtime"
+        }
+    },
+    "sidebar": {
+        "showOnHover": true
+    },
+    "utilities": {
+        "enabled": false
+    }
+}

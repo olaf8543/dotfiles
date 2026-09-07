@@ -1,0 +1,6 @@
+# Paths `dots pull` should NOT warn about when they exceed the size threshold.
+# One repo-relative path per line. Everything here is a file that genuinely
+# belongs in the repo despite its size.
+
+# The caelestia shell's own default wallpaper, part of the vendored tree.
+home/shell/assets/wallpaper.webp

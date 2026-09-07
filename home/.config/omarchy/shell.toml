@@ -1,0 +1,7 @@
+# Machine-level shell overrides, layered on top of whatever theme is active.
+# Omarchy watches this file, so saving it applies live.
+
+[popups]
+# Hairline popup borders. The default is 2 logical px, which reads clunky next
+# to the bar's own edge line; oh.hover-popouts draws its outlines at 1 to match.
+border-width = 1

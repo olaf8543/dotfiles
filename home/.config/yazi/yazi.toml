@@ -1,0 +1,23 @@
+[plugin]
+
+prepend_previewers = [
+    # Replace video with mediainfo; images fall through to yazi's built-in
+    # image previewer so hovering shows the actual picture
+    { mime = "{audio,video}/*", run = "mediainfo" },
+    { mime = "application/subrip", run = "mediainfo" },
+    # Adobe Illustrator (Photoshop is image/vnd.adobe.photoshop, previewed as an image)
+    { mime = "application/postscript", run = "mediainfo" },
+]
+
+prepend_preloaders = [
+    # Replace video with mediainfo
+    { mime = "{audio,video}/*", run = "mediainfo" },
+    { mime = "application/subrip", run = "mediainfo" },
+    # Adobe Illustrator, Adobe Photoshop is image/adobe.photoshop, already handled above
+    { mime = "application/postscript", run = "mediainfo" },
+]
+
+[preview]
+max_width  = 1200
+max_height = 1800
+image_delay = 30

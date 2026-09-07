@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Now Playing
+GenericName=Music viewer
+Comment=Album art and track info for the currently playing song
+Icon=multimedia-player
+TryExec=/home/oh/Projects/music_viewer/music-viewer
+Exec=/home/oh/Projects/music_viewer/music-viewer
+Terminal=false
+StartupNotify=true
+StartupWMClass=music-viewer
+Categories=AudioVideo;Audio;Player;
+Keywords=music;song;nowplaying;strawberry;

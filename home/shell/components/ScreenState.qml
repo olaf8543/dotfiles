@@ -1,0 +1,34 @@
+import Quickshell
+
+PersistentProperties {
+    required property ShellScreen modelData
+
+    // Drawer visibilities
+    property bool bar
+    property bool osd
+    property bool session
+    property bool launcher
+    property bool dashboard
+    property bool utilities
+    property bool sidebar
+    property bool tasks
+    property bool messages
+    property bool calendar
+
+    // Dashboard state. The open tab is deliberately absent: it lives in
+    // modules/dashboard/Content.qml, which the drawer destroys on close, so
+    // every open starts on the first tab instead of scrolling to wherever the
+    // last one left off.
+    property date dashboardDate: new Date()
+
+    // The dashboard was opened deliberately (its keybind or the "drawers"
+    // IPC), not by the top-edge hover, so it may hold the keyboard and answer
+    // to h/l. Set in modules/Shortcuts.qml, cleared when the dashboard closes
+    // in modules/drawers/Interactions.qml.
+    property bool dashboardKeyboard
+
+    // Asks this screen's popout layer to toggle a detached nexus page
+    // (mode: "appearance" | "network" | "bluetooth" | "audio").
+    // Emitted by the "popouts" IPC; handled in drawers/ContentWindow.qml.
+    signal popoutToggleRequested(mode: string)
+}

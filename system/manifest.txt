@@ -1,0 +1,13 @@
+# Root-owned files this repo tracks, as absolute paths. One per line.
+#
+# `./dots pull` copies them into system/root/<path>; install.d/60-system.sh
+# copies them back with sudo. Keep this list to files a package does NOT own --
+# `pacman -Qo <path>` tells you.
+
+# kanata needs a writable /dev/uinput owned by the uinput group.
+/etc/udev/rules.d/99-uinput.rules
+/etc/modules-load.d/uinput.conf
+
+# Thunderbolt dock: the module has to be in the initramfs or the dock's
+# displays are not there at boot.
+/etc/mkinitcpio.conf.d/thunderbolt_module.conf

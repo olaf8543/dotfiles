@@ -1,0 +1,687 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/rs/zerolog"
+
+	"go.mau.fi/mautrix-gmessages/pkg/libgm"
+	"go.mau.fi/mautrix-gmessages/pkg/libgm/events"
+	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
+	"go.mau.fi/mautrix-gmessages/pkg/libgm/util"
+)
+
+// defaultConversationCount is how many threads the list view asks for when it
+// does not say.
+const defaultConversationCount = 50
+
+// defaultMessageCount is how many messages a thread view asks for when it does
+// not say.
+const defaultMessageCount = 50
+
+// Bridge owns the libgm client and the cached view of the account that the
+// front end reads. Every exported method is safe to call from any goroutine.
+type Bridge struct {
+	client  *libgm.Client
+	auth    *libgm.AuthData
+	log     zerolog.Logger
+	hub     *Hub
+	avatars *avatarStore
+	media   *mediaStore
+
+	// statusHolder is this account's health, and the four setters that
+	// announce a change to it.
+	*statusHolder
+
+	// store is the durable copy of everything read or pushed. For Google it is
+	// a cache: it survives a restart, and answers a read Google refuses. It
+	// may be nil, which is a daemon whose database would not open.
+	store *Store
+
+	// healMu serialises attempts to take the browser's cookies after Google
+	// rejects the session; lastHeal and lastHealErr are the most recent
+	// attempt, whose failure stands for every rejection inside reauthWindow.
+	healMu      sync.Mutex
+	lastHeal    time.Time
+	lastHealErr error
+
+	// sessionGeneration counts the session replacements this daemon has made,
+	// so a caller holding a rejection can tell whether the session it was
+	// rejected on is still the one in use. Bumped by a successful heal, by an
+	// explicit retry, and by the follower taking a rotation.
+	sessionGeneration atomic.Uint64
+
+	mu sync.RWMutex
+	// sims maps a self participant id to the SIM that sends as it. Needed to
+	// build a send payload.
+	sims map[string]*gmproto.SIMCard
+	// conversations is the thread list, keyed by conversation id.
+	conversations map[string]*gmproto.Conversation
+	// attachments maps a media id to what is needed to download it, for every
+	// attachment seen this session. One small entry per attachment read, kept
+	// because the panel asks for a file long after the thread it is in was
+	// fetched.
+	attachments map[string]*gmproto.MediaContent
+}
+
+func NewBridge(auth *libgm.AuthData, log zerolog.Logger, hub *Hub, store *Store) *Bridge {
+	bridge := &Bridge{
+		auth:          auth,
+		log:           log,
+		hub:           hub,
+		store:         store,
+		avatars:       newAvatarStore(log),
+		media:         newMediaStore(log),
+		sims:          make(map[string]*gmproto.SIMCard),
+		conversations: make(map[string]*gmproto.Conversation),
+		attachments:   make(map[string]*gmproto.MediaContent),
+		statusHolder:  newStatusHolder(accountGoogle, hub),
+	}
+	// A saved session is a pairing that has already happened; only Google
+	// saying otherwise unpairs it.
+	bridge.setPaired(true)
+	bridge.client = libgm.NewClient(auth, nil, log.With().Str("component", "libgm").Logger())
+	bridge.client.SetEventHandler(bridge.handleEvent)
+	return bridge
+}
+
+// Start connects to Google and seeds the conversation cache. A failure to seed
+// is not fatal: the long poll may still recover, and the front end shows the
+// error in the status line.
+func (b *Bridge) Start(ctx context.Context) error {
+	b.loadContactPhotos()
+	if err := b.connectTakingBrowserCookiesIfRejected(); err != nil {
+		b.setStatusError(fmt.Sprintf("connect: %v", err))
+		return fmt.Errorf("connect: %w", err)
+	}
+	b.setConnected(true)
+	if err := b.seedConversations(ctx); err != nil {
+		b.log.Err(err).Msg("Failed to seed conversation list")
+		b.setStatusError(fmt.Sprintf("list conversations: %v", err))
+	}
+	return nil
+}
+
+// seedConversations reads the thread list, and on a session Google rejects
+// takes the browser's current cookies and reads it again.
+//
+// This is the rejection that matters in practice: `Connect` only starts the
+// long poll, so stale cookies come back as a 401 on the first real read rather
+// than as a failure to connect.
+func (b *Bridge) seedConversations(ctx context.Context) error {
+	_, err := retryingAfterHeal(b, "the thread list was rejected", func() ([]Conversation, error) {
+		return b.refreshConversations(ctx, defaultConversationCount)
+	})
+	return err
+}
+
+// connectTakingBrowserCookiesIfRejected connects, and on a session Google
+// rejects takes the browser's current cookies and tries once more. The saved
+// cookies are a snapshot of a set the browser keeps rotating, so a daemon
+// starting after a rotation is the ordinary case, not an error.
+func (b *Bridge) connectTakingBrowserCookiesIfRejected() error {
+	err := b.client.Connect()
+	if err == nil || !looksLikeRejectedSession(err) {
+		return err
+	}
+	source, adoptErr := b.adoptBrowserCookies()
+	if adoptErr != nil {
+		return fmt.Errorf("%w; %v", err, adoptErr)
+	}
+	b.log.Info().Str("source", source).Msg("Google rejected the saved cookies; retrying with the browser's")
+	return b.client.Connect()
+}
+
+func (b *Bridge) Stop() {
+	b.client.Disconnect()
+	if err := saveSession(b.auth); err != nil {
+		b.log.Err(err).Msg("Failed to save session on shutdown")
+	}
+}
+
+// Name, Label and Icon are how this network appears on the wire and on the
+// panel's tab.
+func (b *Bridge) Name() string  { return accountGoogle }
+func (b *Bridge) Label() string { return "Google" }
+func (b *Bridge) Icon() string  { return "sms" }
+
+// RefreshConversations re-reads the thread list from Google and replaces the
+// cache with it.
+func (b *Bridge) RefreshConversations(ctx context.Context, count int) ([]Conversation, error) {
+	convs, err := retryingAfterHeal(b, "the thread list was rejected", func() ([]Conversation, error) {
+		return b.refreshConversations(ctx, count)
+	})
+	if err == nil {
+		return convs, nil
+	}
+	return b.storedConversations(count, err)
+}
+
+// storedConversations is the last list the daemon saw, for a read Google would
+// not answer.
+//
+// Answering with threads a few minutes old beats answering with nothing: the
+// panel already says what is wrong, from the status error the failed heal set,
+// so a person gets the error line AND their inbox rather than the error alone.
+// A store that is empty or unreadable has nothing better to offer, so the
+// failure stands.
+func (b *Bridge) storedConversations(count int, wireErr error) ([]Conversation, error) {
+	stored, err := b.store.Conversations(accountGoogle, count)
+	if err != nil {
+		b.log.Err(err).Msg("Could not read the stored thread list")
+		return nil, wireErr
+	}
+	if len(stored) == 0 {
+		return nil, wireErr
+	}
+	b.log.Warn().Err(wireErr).Int("conversations", len(stored)).Msg("Answering the thread list from the store")
+	return stored, nil
+}
+
+// refreshConversations is the read itself, without the heal around it. What
+// reconnecting calls, so that a heal cannot recurse into another heal.
+func (b *Bridge) refreshConversations(ctx context.Context, count int) ([]Conversation, error) {
+	if count <= 0 {
+		count = defaultConversationCount
+	}
+	resp, err := b.client.ListConversations(ctx, count, gmproto.ListConversationsRequest_INBOX)
+	if err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	for _, conv := range resp.GetConversations() {
+		b.conversations[conv.GetConversationID()] = conv
+	}
+	b.mu.Unlock()
+	b.clearStatusError()
+	b.fetchAvatarsInBackground(ctx, resp.GetConversations())
+	converted := b.Conversations(count)
+	b.rememberConversations(converted)
+	return converted, nil
+}
+
+// Conversations returns the cached thread list, newest first, pinned on top.
+//
+// A cache with nothing in it is a daemon that has not read from Google yet
+// this run -- it has just started, or its session is rejected -- and the store
+// holds what the panel had last time, which is a better first paint than an
+// empty inbox.
+func (b *Bridge) Conversations(count int) []Conversation {
+	if cached := b.cachedConversations(count); len(cached) > 0 {
+		return cached
+	}
+	stored, err := b.store.Conversations(accountGoogle, count)
+	if err != nil {
+		b.log.Err(err).Msg("Could not read the stored thread list")
+		return nil
+	}
+	return stored
+}
+
+func (b *Bridge) cachedConversations(count int) []Conversation {
+	b.mu.RLock()
+	sorted := make([]*gmproto.Conversation, 0, len(b.conversations))
+	for _, conv := range b.conversations {
+		sorted = append(sorted, conv)
+	}
+	b.mu.RUnlock()
+
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].GetPinned() != sorted[j].GetPinned() {
+			return sorted[i].GetPinned()
+		}
+		return sorted[i].GetLastMessageTimestamp() > sorted[j].GetLastMessageTimestamp()
+	})
+	if count > 0 && len(sorted) > count {
+		sorted = sorted[:count]
+	}
+	converted := make([]Conversation, len(sorted))
+	for i, conv := range sorted {
+		converted[i] = b.describe(conv)
+	}
+	return converted
+}
+
+// Messages returns a thread's most recent messages, oldest first, which is
+// reading order for a chat view.
+func (b *Bridge) Messages(ctx context.Context, conversationID string, count int) ([]Message, error) {
+	messages, err := retryingAfterHeal(b, "a thread read was rejected", func() ([]Message, error) {
+		return b.messages(ctx, conversationID, count)
+	})
+	if err == nil {
+		return messages, nil
+	}
+	return b.storedMessages(conversationID, count, err)
+}
+
+// storedMessages is a thread as the daemon last saw it, for a read Google
+// would not answer. Same bargain as the thread list: old messages and an
+// error line beat an empty thread and an error line.
+func (b *Bridge) storedMessages(conversationID string, count int, wireErr error) ([]Message, error) {
+	stored, err := b.store.Messages(accountGoogle, conversationID, count)
+	if err != nil {
+		b.log.Err(err).Msg("Could not read the stored thread")
+		return nil, wireErr
+	}
+	if len(stored) == 0 {
+		return nil, wireErr
+	}
+	b.log.Warn().Err(wireErr).Int("messages", len(stored)).Msg("Answering a thread from the store")
+	return stored, nil
+}
+
+func (b *Bridge) messages(ctx context.Context, conversationID string, count int) ([]Message, error) {
+	if count <= 0 {
+		count = defaultMessageCount
+	}
+	resp, err := b.client.FetchMessages(ctx, conversationID, int64(count), nil)
+	if err != nil {
+		return nil, err
+	}
+	fetched := resp.GetMessages()
+	b.rememberAttachments(fetched)
+	converted := make([]Message, len(fetched))
+	for i, msg := range fetched {
+		// Google returns newest first; reverse into reading order.
+		converted[len(fetched)-1-i] = b.describeMessage(msg)
+	}
+	b.fetchImagesInBackground(ctx, fetched)
+	b.rememberMessages(converted)
+	return converted, nil
+}
+
+// Send posts a message to a thread, with a file attached when attachmentPath
+// is not empty, and returns the temporary id the echo will carry.
+func (b *Bridge) Send(ctx context.Context, message Outgoing) (string, error) {
+	tmpID, err := b.send(ctx, message)
+	if err == nil || !looksLikeRejectedSession(err) {
+		return tmpID, err
+	}
+	// A rejected send heals but is NOT sent again, unlike every other command.
+	//
+	// Google rejects the cookies at the edge, before the message is queued, so
+	// re-sending would almost certainly be right -- but "almost certainly" is
+	// not good enough when being wrong means a real person gets the same text
+	// twice. The heal leaves the session working, and the panel already shows
+	// a failed send; pressing enter again is the user's call to make.
+	_ = b.healSession("a send was rejected", b.sessionGeneration.Load())
+	return "", err
+}
+
+func (b *Bridge) send(ctx context.Context, message Outgoing) (string, error) {
+	sender, err := b.senderFor(ctx, message.ConversationID)
+	if err != nil {
+		return "", err
+	}
+	parts, err := b.messageParts(message.Text, message.AttachmentPath)
+	if err != nil {
+		return "", err
+	}
+	tmpID := util.GenerateTmpID()
+	_, err = b.client.SendMessage(ctx, &gmproto.SendMessageRequest{
+		ConversationID: message.ConversationID,
+		TmpID:          tmpID,
+		SIMPayload:     sender.SIMPayload(),
+		Reply:          replyPayload(message.ReplyTo),
+		MessagePayload: &gmproto.MessagePayload{
+			ConversationID: message.ConversationID,
+			ParticipantID:  sender.ParticipantID,
+			TmpID:          tmpID,
+			TmpID2:         tmpID,
+			MessageInfo:    parts,
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	return tmpID, nil
+}
+
+// replyPayload is how a send names the message it answers, or nil for one that
+// answers nothing. Google takes it on RCS threads and drops it on SMS, where
+// there is no reply to draw.
+func replyPayload(replyToID string) *gmproto.ReplyPayload {
+	if replyToID == "" {
+		return nil
+	}
+	return &gmproto.ReplyPayload{MessageID: replyToID}
+}
+
+// messageParts is the payload of one outgoing message: its text, its
+// attachment, or both. A message with neither is nothing to send.
+func (b *Bridge) messageParts(text, attachmentPath string) ([]*gmproto.MessageInfo, error) {
+	var parts []*gmproto.MessageInfo
+	if text != "" {
+		parts = append(parts, &gmproto.MessageInfo{
+			Data: &gmproto.MessageInfo_MessageContent{
+				MessageContent: &gmproto.MessageContent{Content: text},
+			},
+		})
+	}
+	if attachmentPath != "" {
+		uploaded, err := b.uploadAttachment(attachmentPath)
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, &gmproto.MessageInfo{
+			Data: &gmproto.MessageInfo_MediaContent{MediaContent: uploaded},
+		})
+	}
+	if len(parts) == 0 {
+		return nil, fmt.Errorf("nothing to send")
+	}
+	return parts, nil
+}
+
+// React adds an emoji to a message, or takes this account's own back.
+//
+// Google also has a switch action, for replacing a reaction in one call. The
+// panel does not use it: it takes the old one back and adds the new one, which
+// is two calls with the same outcome and one less state to get wrong.
+func (b *Bridge) React(ctx context.Context, conversationID, messageID, emoji string, remove bool) error {
+	_, err := retryingAfterHeal(b, "a reaction was rejected", nothingToReturn(func() error {
+		return b.react(ctx, conversationID, messageID, emoji, remove)
+	}))
+	return err
+}
+
+func (b *Bridge) react(ctx context.Context, conversationID, messageID, emoji string, remove bool) error {
+	sender, err := b.senderFor(ctx, conversationID)
+	if err != nil {
+		return err
+	}
+	action := gmproto.SendReactionRequest_ADD
+	if remove {
+		action = gmproto.SendReactionRequest_REMOVE
+	}
+	resp, err := b.client.SendReaction(ctx, &gmproto.SendReactionRequest{
+		MessageID:    messageID,
+		ReactionData: gmproto.MakeReactionData(emoji),
+		Action:       action,
+		SIMPayload:   sender.SIMPayload(),
+	})
+	if err != nil {
+		return err
+	}
+	if !resp.GetSuccess() {
+		return fmt.Errorf("Google refused the reaction")
+	}
+	return nil
+}
+
+// DeleteMessage removes a message from the thread, on the phone as well.
+func (b *Bridge) DeleteMessage(ctx context.Context, messageID string) error {
+	_, err := retryingAfterHeal(b, "a deletion was rejected", nothingToReturn(func() error {
+		return b.deleteMessage(ctx, messageID)
+	}))
+	return err
+}
+
+func (b *Bridge) deleteMessage(ctx context.Context, messageID string) error {
+	resp, err := b.client.DeleteMessage(ctx, messageID)
+	if err != nil {
+		return err
+	}
+	if !resp.GetSuccess() {
+		return fmt.Errorf("Google refused the deletion")
+	}
+	if err = b.store.DeleteMessage(accountGoogle, messageID); err != nil {
+		b.log.Err(err).Str("message", messageID).Msg("Deleted on the phone but not in the store")
+	}
+	return nil
+}
+
+func (b *Bridge) MarkRead(ctx context.Context, conversationID, messageID string) error {
+	_, err := retryingAfterHeal(b, "a read mark was rejected", nothingToReturn(func() error {
+		return b.client.MarkRead(ctx, conversationID, messageID)
+	}))
+	return err
+}
+
+// threadSender is who this account sends into one thread as. Both a send and a
+// reaction need it.
+type threadSender struct {
+	// ParticipantID is the thread's default outgoing participant.
+	// Example: "11|+15551234567".
+	ParticipantID string
+	SIM           *gmproto.SIMCard
+}
+
+func (s threadSender) SIMPayload() *gmproto.SIMPayload {
+	return s.SIM.GetSIMData().GetSIMPayload()
+}
+
+func (b *Bridge) senderFor(ctx context.Context, conversationID string) (threadSender, error) {
+	conv, err := b.conversation(ctx, conversationID)
+	if err != nil {
+		return threadSender{}, err
+	}
+	outgoingID := conv.GetDefaultOutgoingID()
+	sim := b.simFor(outgoingID)
+	if sim == nil {
+		return threadSender{}, fmt.Errorf("no SIM known for outgoing participant %q", outgoingID)
+	}
+	return threadSender{ParticipantID: outgoingID, SIM: sim}, nil
+}
+
+// conversation returns a thread from cache, fetching it if the front end asked
+// about one that predates the cached window.
+func (b *Bridge) conversation(ctx context.Context, conversationID string) (*gmproto.Conversation, error) {
+	b.mu.RLock()
+	cached, ok := b.conversations[conversationID]
+	b.mu.RUnlock()
+	if ok {
+		return cached, nil
+	}
+	fetched, err := b.client.GetConversation(ctx, conversationID)
+	if err != nil {
+		return nil, fmt.Errorf("fetch conversation %q: %w", conversationID, err)
+	}
+	b.storeConversation(fetched)
+	return fetched, nil
+}
+
+// describe is the wire form of a thread, including the cached contact photo
+// that the pure converter cannot know about.
+func (b *Bridge) describe(conv *gmproto.Conversation) Conversation {
+	converted := convertConversation(conv)
+	converted.AvatarPath = b.AvatarPath(conv)
+	return converted
+}
+
+// describeMessage is the wire form of a message, including the cached
+// attachment paths that the pure converter cannot know about.
+func (b *Bridge) describeMessage(msg *gmproto.Message) Message {
+	converted := convertMessage(msg, b.isOutgoing(msg), b.selfParticipants())
+	for i := range converted.Media {
+		converted.Media[i].Path = b.media.Path(converted.Media[i].ID)
+	}
+	return converted
+}
+
+func (b *Bridge) publishMessage(msg *gmproto.Message) {
+	converted := b.describeMessage(msg)
+	b.rememberMessages([]Message{converted})
+	b.hub.Publish(Event{Event: "message", Message: &converted})
+}
+
+// rememberConversations and rememberMessages write through to the store.
+//
+// A store that will not take a write is worth saying so once and carrying on:
+// the panel has the data either way, and the cost of the failure is a restart
+// that shows less than it could.
+func (b *Bridge) rememberConversations(convs []Conversation) {
+	if err := b.store.PutConversations(accountGoogle, convs); err != nil {
+		b.log.Err(err).Msg("Could not store the thread list")
+	}
+}
+
+func (b *Bridge) rememberMessages(messages []Message) {
+	if err := b.store.PutMessages(accountGoogle, messages); err != nil {
+		b.log.Err(err).Msg("Could not store messages")
+	}
+}
+
+// loadContactPhotos takes the photos out of the vCard export, if a person put
+// one there. A missing or unreadable export is not fatal: the panel keeps
+// whatever photos the relay gives it.
+func (b *Bridge) loadContactPhotos() {
+	path := contactsVCardPath()
+	if path == "" {
+		return
+	}
+	loaded, err := b.avatars.LoadVCardPhotos(path)
+	if err != nil {
+		b.log.Warn().Err(err).Str("path", path).Msg("Could not read the vCard export")
+		return
+	}
+	b.log.Info().Int("photos", loaded).Str("path", path).Msg("Read contact photos from the vCard export")
+}
+
+func (b *Bridge) publishConversation(conv *gmproto.Conversation) {
+	converted := b.describe(conv)
+	b.rememberConversations([]Conversation{converted})
+	b.hub.Publish(Event{Event: "conversation", Conversation: &converted})
+}
+
+// fetchAvatarsInBackground fills in the contact photos the cache is missing.
+//
+// Concurrent because a photo is a round trip through the phone per contact, and
+// neither the thread list nor libgm's event handler may wait on it. Safe
+// because the work only ever writes cache files and republishes threads, both
+// idempotent: a fetch that fails leaves the subject unknown and the next
+// refresh asks again, and the context outlives the caller's own deadline on
+// purpose, so a slow photo cannot fail the list that asked for it.
+func (b *Bridge) fetchAvatarsInBackground(ctx context.Context, convs []*gmproto.Conversation) {
+	if len(convs) == 0 {
+		return
+	}
+	go b.refreshAvatars(context.WithoutCancel(ctx), convs)
+}
+
+func (b *Bridge) storeConversation(conv *gmproto.Conversation) {
+	b.mu.Lock()
+	b.conversations[conv.GetConversationID()] = conv
+	b.mu.Unlock()
+}
+
+func (b *Bridge) simFor(participantID string) *gmproto.SIMCard {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if sim, ok := b.sims[participantID]; ok {
+		return sim
+	}
+	// A single-SIM phone is the common case, and its participant id can differ
+	// from the thread's default outgoing id on RCS threads.
+	if len(b.sims) == 1 {
+		for _, only := range b.sims {
+			return only
+		}
+	}
+	return nil
+}
+
+// isOutgoing reports whether this account sent the message. The sender's own
+// flag is authoritative when present; otherwise fall back to matching the
+// sender against the SIM participants.
+func (b *Bridge) isOutgoing(msg *gmproto.Message) bool {
+	if msg.GetSenderParticipant().GetIsMe() {
+		return true
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	_, isSelfParticipant := b.sims[msg.GetParticipantID()]
+	return isSelfParticipant
+}
+
+// selfParticipants is every participant id this account sends as, which is how
+// a reaction is known to be its own.
+func (b *Bridge) selfParticipants() selfParticipants {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	self := make(selfParticipants, len(b.sims))
+	for participantID := range b.sims {
+		self[participantID] = struct{}{}
+	}
+	return self
+}
+
+// healInBackground re-reads the browser's cookies and reconnects.
+//
+// Concurrent because this runs on libgm's own event goroutine, which must not
+// wait on a browser read and a fresh connect. Safe because healSession
+// serialises attempts and stands by one outcome per window, every step it takes
+// is idempotent, and the error is already in the status the caller set -- so
+// there is nothing here to hand back.
+func (b *Bridge) healInBackground(reason string) {
+	generation := b.sessionGeneration.Load()
+	go func() {
+		_ = b.healSession(reason, generation)
+	}()
+}
+
+// handleEvent runs on libgm's goroutines, so it must not block.
+func (b *Bridge) handleEvent(rawEvt any) {
+	switch evt := rawEvt.(type) {
+	case *gmproto.Conversation:
+		b.storeConversation(evt)
+		b.publishConversation(evt)
+		b.fetchAvatarsInBackground(context.Background(), []*gmproto.Conversation{evt})
+	case *libgm.WrappedMessage:
+		b.rememberAttachments([]*gmproto.Message{evt.Message})
+		b.publishMessage(evt.Message)
+		b.fetchImagesInBackground(context.Background(), []*gmproto.Message{evt.Message})
+	case *gmproto.Settings:
+		b.storeSIMs(evt.GetSIMCards())
+	case *events.AuthTokenRefreshed:
+		b.persistSession("auth token refreshed")
+	case *events.PhoneNotResponding:
+		b.setPhoneResponding(false)
+	case *events.PhoneRespondingAgain:
+		b.setPhoneResponding(true)
+	case *events.ListenTemporaryError:
+		b.setStatusError(fmt.Sprintf("listen error: %v", evt.Error))
+		if looksLikeRejectedSession(evt.Error) {
+			b.healInBackground("the long poll was rejected")
+		}
+	case *events.ListenRecovered:
+		b.setConnected(true)
+		b.clearStatusError()
+	case *events.ListenFatalError:
+		b.setConnected(false)
+		b.setStatusError(fmt.Sprintf("listen failed: %v", evt.Error))
+		if looksLikeRejectedSession(evt.Error) {
+			b.healInBackground("the long poll was rejected")
+		}
+	case *events.GaiaLoggedOut:
+		b.setPaired(false)
+		b.setStatusError("Google logged the session out; run `gmessagesd login` again")
+		b.healInBackground("Google logged the session out")
+	case *events.BrowserActive:
+		b.log.Debug().Str("session_id", evt.SessionID).Msg("Another Messages web session became active")
+	default:
+		b.log.Trace().Type("event_type", rawEvt).Msg("Unhandled libgm event")
+	}
+}
+
+func (b *Bridge) storeSIMs(sims []*gmproto.SIMCard) {
+	b.mu.Lock()
+	b.sims = make(map[string]*gmproto.SIMCard, len(sims))
+	for _, sim := range sims {
+		b.sims[sim.GetSIMParticipant().GetID()] = sim
+	}
+	count := len(b.sims)
+	b.mu.Unlock()
+	b.log.Debug().Int("sim_count", count).Msg("Stored SIM cards")
+}
+
+func (b *Bridge) persistSession(reason string) {
+	if err := saveSession(b.auth); err != nil {
+		b.log.Err(err).Str("reason", reason).Msg("Failed to save session")
+	}
+}

@@ -1,0 +1,32 @@
+# Key bindings for gtasks.
+# Edit by hand, or press the keymap-editor key inside the app.
+# Key names: j, H, enter, space, left, ctrl+r. Case carries shift.
+
+# Navigation
+prev_list = ["h", "H", "left"]  # Previous list
+next_list = ["l", "L", "right"]  # Next list
+cursor_down = ["j", "down"]  # Down
+cursor_up = ["k", "up"]  # Up
+cursor_top = ["g", "home"]  # First task
+cursor_bottom = ["G", "end"]  # Last task
+
+# Tasks
+toggle_done = ["enter"]  # Toggle done
+new_task = ["a"]  # Add task
+new_subtask = ["s"]  # Add subtask
+new_list = ["A"]  # New list
+move_task_left = ["ctrl+h"]  # Move task to the previous list
+move_task_right = ["ctrl+l"]  # Move task to the next list
+edit_task = ["e"]  # Edit task
+delete_task = ["d"]  # Delete task
+delete_list = ["D"]  # Delete list
+clear_completed = ["C"]  # Clear completed
+
+# View
+toggle_completed = ["c"]  # Show or hide completed
+refresh = ["r", "ctrl+r"]  # Refresh
+
+# Application
+keymap_editor = ["K"]  # Edit keys
+help = ["?"]  # Help
+quit = ["Q"]  # Quit

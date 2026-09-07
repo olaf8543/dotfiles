@@ -1,2 +1,74 @@
+# Keep in sync with exclude.txt.
+#
+# Two mechanisms guard this repo, because it tracks paths two ways:
+#
+#   copy-mode paths  are rsynced, so exclude.txt decides what gets in
+#   link-mode paths  ARE the live files, so nothing is ever rsynced and only
+#                    this file stands between a secret and a public repo
+#
+# Anything added to exclude.txt for a credential reason belongs here too.
+
+# --- Credentials -----------------------------------------------------------------
 .ssh/*
-config/nushell/history.*
+**/credentials*
+**/client_secret*
+**/token_cache*
+**/token.json
+**/*.token
+**/session.json
+**/cookies*
+**/hosts.yml
+**/*.pem
+**/id_rsa*
+**/id_ed25519*
+**/.netrc
+
+# --- Shell and clipboard history: what you last typed or copied ---------------------
+**/history.txt
+**/fish_history
+**/*_history
+**/clipboard_history.json
+**/tmp_files/
+
+# --- Per-machine, not per-config ------------------------------------------------------
+# Display layout belongs to the machine. Inside a linked tree these stay as real
+# untracked files, which is exactly right: each machine keeps its own.
+home/.config/hypr/monitors.lua
+home/.config/caelestia/monitors/
+
+# --- Build output and scratch inside the linked ~/shell tree ---------------------------
+home/shell/build/
+home/shell/ign/gmessagesd/gmessagesd
+home/shell/ign/trash-*/
+**/.scratch/
+**/__pycache__/
+**/node_modules/
+**/.direnv/
+**/.qmlls.ini
+**/compile_commands.json
+
+# --- Upstream clones: their files come back via install.d/25-vendored-clones.sh --------
+# Themes carry ~90 MB of wallpaper, and a nested .git would make git treat the
+# tree as an unregistered submodule and clone it empty.
+home/.config/omarchy/themes/
+**/.git/
+
+# --- Timestamped backups this machine makes on its own ----------------------------------
+*.bak
+*.bak.*
+*.orig
+*.rej
+
+# --- Agent working memory and one-off notes, at the repo root ---------------------------
+/.scratch/
+/prompt.txt
+
+# --- Personal, never-committed material at the repo root --------------------------------
+/ign/
+/ign_*
+
+# ~/.gitignore_global ignores `ign/` and `ign_*` at ANY depth, which would take
+# the mirrored $HOME with it. These trees are what this repo exists to carry:
+# the gmessagesd daemon source and the shell's own notes.
+!/home/shell/ign/
+!/home/shell/ign_*

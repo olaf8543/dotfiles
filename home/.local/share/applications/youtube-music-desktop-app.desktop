@@ -1,0 +1,17 @@
+# Local override of the packaged entry (/usr/share/applications/
+# youtube-music-desktop-app.desktop). Adds StartupWMClass so window-class ->
+# desktop-entry icon lookups (caelestia bar, alt-tab style UIs) resolve the
+# app's real icon; the window class does not match the desktop file id.
+# Regenerate by copying the packaged file and re-adding StartupWMClass if a
+# package update changes the Exec lines.
+[Desktop Entry]
+Name=YouTube Music Desktop App
+Comment=YouTube Music Desktop App
+GenericName=YouTube Music Desktop App
+Exec=youtube-music-desktop-app %U
+Icon=youtube-music-desktop-app
+Type=Application
+StartupNotify=true
+Categories=AudioVideo;Audio;
+MimeType=x-scheme-handler/ytmd;
+StartupWMClass=YouTube Music Desktop App

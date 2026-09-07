@@ -1,0 +1,8 @@
+ign/
+ign_*
+prompt.txt
+
+**/.playwrite-mcp/
+**/.env
+**/.claude/
+**/.agents/

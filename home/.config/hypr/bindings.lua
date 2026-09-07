@@ -1,0 +1,174 @@
+-- Personal keybinding overrides, ported from the legacy hypr_legacy/bindings.conf.
+--
+-- See current bindings and descriptions:
+--   omarchy menu keybindings --print
+
+-- Per-monitor workspaces: SUPER+N acts on the focused monitor.
+-- Added by the Per-monitor Workspaces bar widget. Loaded first so that the
+-- unbinds below reach its keys too: it claims some of ours -- SUPER+L for
+-- "Toggle workspace layout" -- and o.bind appends rather than replaces, so a
+-- key it holds has to be unbound after it loads, not before. pcall so that a
+-- missing or broken plugin costs its own bindings rather than this file.
+pcall(dofile, os.getenv("HOME") .. "/.config/omarchy/plugins/mmsbrggr.per-monitor-workspaces/hypr/init.lua")
+
+-- Free up the keys the legacy config repurposed. Arrows lose window focus
+-- because hjkl takes over, and the vim keys lose their Omarchy defaults.
+hl.unbind("SUPER + LEFT")
+hl.unbind("SUPER + RIGHT")
+hl.unbind("SUPER + UP")
+hl.unbind("SUPER + DOWN")
+hl.unbind("SUPER + G")
+hl.unbind("SUPER + J")
+hl.unbind("SUPER + K")
+hl.unbind("SUPER + L")
+hl.unbind("SUPER + SLASH")
+hl.unbind("SUPER + ALT + SLASH")
+hl.unbind("SUPER + ALT + G")
+
+-- Defaults replaced further down.
+hl.unbind("SUPER + SHIFT + A")
+hl.unbind("SUPER + SHIFT + B")
+hl.unbind("SUPER + SHIFT + E")
+hl.unbind("SUPER + SHIFT + C")
+hl.unbind("SUPER + SHIFT + W")
+hl.unbind("SUPER + SHIFT + G")
+hl.unbind("SUPER + SHIFT + M")
+hl.unbind("SUPER + SHIFT + N")
+hl.unbind("SUPER + SHIFT + S")
+hl.unbind("SUPER + SHIFT + SLASH")
+hl.unbind("SUPER + SHIFT + SPACE")
+hl.unbind("SUPER + ALT + SPACE")
+hl.unbind("SUPER + CTRL + A")
+hl.unbind("SUPER + CTRL + B")
+hl.unbind("SUPER + CTRL + T")
+hl.unbind("SUPER + CTRL + V")
+hl.unbind("SUPER + CTRL + W")
+hl.unbind("XF86Calculator")
+
+-- Focus with vim keys.
+o.bind("SUPER + H", "Focus left", hl.dsp.focus({ direction = "l" }))
+o.bind("SUPER + L", "Focus right", hl.dsp.focus({ direction = "r" }))
+o.bind("SUPER + K", "Focus up", hl.dsp.focus({ direction = "u" }))
+o.bind("SUPER + J", "Focus down", hl.dsp.focus({ direction = "d" }))
+
+-- Throw the current workspace at another monitor.
+o.bind("SUPER + SHIFT + H", "Move workspace to left monitor", hl.dsp.window.move({ monitor = "l" }))
+o.bind("SUPER + SHIFT + L", "Move workspace to right monitor", hl.dsp.window.move({ monitor = "r" }))
+o.bind("SUPER + SHIFT + K", "Move workspace to up monitor", hl.dsp.window.move({ monitor = "u" }))
+o.bind("SUPER + SHIFT + J", "Move workspace to down monitor", hl.dsp.window.move({ monitor = "d" }))
+
+-- Menus and bar. These two are swapped relative to the Omarchy defaults.
+o.bind("SUPER + SHIFT + SPACE", "Omarchy menu", "omarchy-menu toggle")
+o.bind_toggle("SUPER + ALT + SPACE", "Toggle top bar", "bar")
+o.bind("SUPER + SLASH", "Keybindings menu", "omarchy-menu-keybindings")
+
+-- Applications.
+o.bind("SUPER + B", "Browser", "omarchy-launch-browser")
+-- Launched in foot rather than the default terminal: Alacritty implements no
+-- image protocol, so yazi cannot draw image previews in its preview pane there.
+-- foot speaks sixel (DA1 reports capability 4). Keeps the org.omarchy.yazi
+-- app-id so the float-yazi window rule still matches.
+o.bind("SUPER + E", "Yazi", "setsid uwsm-app -- foot --app-id=org.omarchy.yazi -e yazi")
+o.bind("SUPER + N", "Notes", { launch = "obsidian", focus = "^obsidian$" })
+o.bind("SUPER + SHIFT + E", "File manager", { omarchy = "nautilus" })
+o.bind("SUPER + SHIFT + N", "Obsidian", { launch = "obsidian", focus = "^obsidian$" })
+o.bind("SUPER + SHIFT + T", "Activity", { tui = "btop" })
+o.bind("SUPER + SHIFT + SLASH", "Passwords", { launch = "bitwarden" })
+o.bind("SUPER + SHIFT + SEMICOLON", "TempFile", os.getenv("HOME") .. "/dotfiles/scripts/tempfile")
+o.bind("SUPER + ALT + T", "Tag current song",
+    "xdg-terminal-exec --app-id=TUI.float -e " .. os.getenv("HOME") .. "/scripts/tagsong")
+
+-- Web apps.
+o.bind("SUPER + SHIFT + G", "Gmail", { webapp = "https://mail.google.com" })
+o.bind("SUPER + SHIFT + M", "Google Messages", { webapp = "https://messages.google.com/web/conversations", focus = true })
+o.bind("SUPER + SHIFT + CTRL + M", "WhatsApp", { webapp = "https://web.whatsapp.com/", focus = true })
+o.bind("SUPER + SHIFT + R", "Tasks", { webapp = "https://calendar.google.com/calendar/u/0/r/tasks", focus = true })
+o.bind("SUPER + CTRL + M", "Music", { webapp = "https://music.youtube.com/" })
+o.bind("XF86Calculator", "Calculator", { webapp = "https://www.desmos.com/scientific" })
+
+-- Notifications.
+o.bind("SUPER + CTRL + T", "Show time", "omarchy-notification-time")
+o.bind("SUPER + CTRL + B", "Show battery remaining", "omarchy-notification-battery")
+
+-- Capture and clipboard.
+o.bind("SUPER + SHIFT + S", "Screenshot region to clipboard", "omarchy-capture-screenshot region")
+o.bind("SUPER + CTRL + V", "Clipboard", "xdg-terminal-exec --app-id=clipse -e clipse")
+
+-- Special workspaces.
+o.bind("SUPER + G", "Minimize window", hl.dsp.window.move({
+    workspace = "special:omarchy-minimized",
+    follow = false,
+}))
+
+-- Caelestia shell (omarchified, ~/shell): omarchy's notification and OSD
+-- plugins are disabled in ~/.config/omarchy/shell.json, so the keys that
+-- talked to them now talk to the caelestia instance. Same keys, same effect.
+local caelestia_ipc = "qs -p " .. os.getenv("HOME") .. "/shell ipc call "
+
+hl.unbind("SUPER + comma")
+hl.unbind("SUPER + SHIFT + comma")
+hl.unbind("SUPER + CTRL + comma")
+hl.unbind("SUPER + ALT + comma")
+hl.unbind("SUPER + SHIFT + ALT + comma")
+o.bind("SUPER + comma", "Dismiss last notification", caelestia_ipc .. "notifs dismissOne")
+o.bind("SUPER + SHIFT + comma", "Dismiss all notifications", caelestia_ipc .. "notifs dismissAllPopups")
+o.bind("SUPER + CTRL + comma", "Toggle silencing notifications", caelestia_ipc .. "notifs toggleDnd")
+o.bind("SUPER + ALT + comma", "Invoke last notification", caelestia_ipc .. "notifs invokeLast")
+o.bind("SUPER + SHIFT + ALT + comma", "Open notification history", caelestia_ipc .. "drawers toggle sidebar")
+
+-- Hardware panels stay on SHIFT so CTRL is free for the notification binds
+-- above. Each opens the caelestia nexus page as a detached popout (Esc or
+-- focus loss closes it).
+o.bind("SUPER + SHIFT + A", "Audio", caelestia_ipc .. "popouts toggle audio")
+o.bind("SUPER + SHIFT + B", "Bluetooth", caelestia_ipc .. "popouts toggle bluetooth")
+o.bind("SUPER + SHIFT + W", "Wifi", caelestia_ipc .. "popouts toggle network")
+
+-- Power/system and calendar keys open the caelestia equivalents: the session
+-- drawer replaces the omarchy system menu, the dashboard carries the calendar.
+hl.unbind("SUPER + ESCAPE")
+hl.unbind("XF86PowerOff")
+hl.unbind("SUPER + CTRL + ALT + D")
+o.bind("SUPER + ESCAPE", "Power menu", caelestia_ipc .. "drawers toggle session")
+o.bind("XF86PowerOff", "Power menu", caelestia_ipc .. "drawers toggle session", { locked = true })
+-- SUPER+D is the everyday key; the omarchy default stays bound so muscle
+-- memory still works. A dashboard opened by either takes the keyboard, where
+-- h and l walk its tabs and Escape closes it.
+o.bind("SUPER + D", "Dashboard (calendar)", caelestia_ipc .. "drawers toggle dashboard")
+o.bind("SUPER + CTRL + ALT + D", "Dashboard (calendar)", caelestia_ipc .. "drawers toggle dashboard")
+
+-- Calendar. A caelestia drawer of its own rather than the dashboard's calendar
+-- card: a month grid with the Google Calendar events the
+-- omarchy-calendar-sync timer writes, the selected day's agenda beside it, and
+-- a day cursor that the arrow keys, hjkl and the pointer all drive. Replaces
+-- the hey.com webapp that used to hold this key.
+o.bind("SUPER + SHIFT + C", "Calendar", caelestia_ipc .. "drawers toggle calendar")
+
+-- Google Tasks. SUPER+R used to toggle the worrylist scratchpad holding the
+-- gtasks TUI; the caelestia panel replaces that window, drives the same board
+-- through `gtasks serve`, and answers to the same keys.
+o.bind("SUPER + R", "Tasks", caelestia_ipc .. "drawers toggle tasks")
+
+-- Google Messages. SUPER+M used to toggle the msgpad scratchpad; the caelestia
+-- panel replaces that window, drives a paired Messages-web session through
+-- `gmessagesd serve`, and shows the same texts as the phone and the webapp on
+-- SUPER+SHIFT+M.
+o.bind("SUPER + M", "Messages", caelestia_ipc .. "drawers toggle messages")
+
+-- One launcher: SUPER+SPACE opens the caelestia launcher instead of the
+-- omarchy menu, which stays reachable on SUPER+SHIFT+SPACE.
+hl.unbind("SUPER + SPACE")
+o.bind("SUPER + SPACE", "App launcher", caelestia_ipc .. "drawers toggle launcher")
+
+-- Display brightness through caelestia so its OSD shows; caelestia cannot see
+-- brightnessctl changes made behind its back. Pinned to eDP-1: the externals
+-- have no working DDC through the dock, so only the laptop backlight is real
+-- (matches the omarchy scripts). Keyboard backlight keys stay on the omarchy
+-- scripts (caelestia does not manage keyboard backlight).
+hl.unbind("XF86MonBrightnessUp")
+hl.unbind("XF86MonBrightnessDown")
+hl.unbind("SHIFT + XF86MonBrightnessUp")
+hl.unbind("SHIFT + XF86MonBrightnessDown")
+o.bind("XF86MonBrightnessUp", "Brightness up", caelestia_ipc .. "brightness setFor eDP-1 +5%", { locked = true, repeating = true })
+o.bind("XF86MonBrightnessDown", "Brightness down", caelestia_ipc .. "brightness setFor eDP-1 5%-", { locked = true, repeating = true })
+o.bind("SHIFT + XF86MonBrightnessUp", "Brightness maximum", caelestia_ipc .. "brightness setFor eDP-1 100%", { locked = true, repeating = true })
+o.bind("SHIFT + XF86MonBrightnessDown", "Brightness minimum", caelestia_ipc .. "brightness setFor eDP-1 1%", { locked = true, repeating = true })

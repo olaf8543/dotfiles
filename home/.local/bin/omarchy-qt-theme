@@ -1,0 +1,1015 @@
+#!/usr/bin/env python3
+"""Retint Qt applications to match the current Omarchy theme.
+
+Reads the palette Omarchy publishes at
+``~/.local/state/omarchy/current/theme/colors.toml`` and regenerates every
+Qt-side surface from it:
+
+* ``~/.config/qt6ct/colors/omarchy.conf``    -- the QPalette for all Qt6 apps.
+* ``~/.config/qt6ct/qss/omarchy-modern.qss`` -- widget shapes for all Qt6 apps.
+* ``~/.config/qt6ct/qt6ct.conf``             -- points qt6ct at both, and at
+                                                the desktop's UI font.
+* ``~/.config/Kvantum/Omarchy/``             -- widget shapes, recolored from a
+                                                stock Kvantum theme.
+* ``~/.config/strawberry/strawberry.conf``   -- the ``[Appearance]`` keys only
+                                                Strawberry itself understands.
+
+Running Qt apps retint without a restart: the qt6ct style is Fusion (palette
+driven) and ``notify_qt6ct`` pokes the one file qt6ct actually watches. What
+Strawberry caches from its own ``[Appearance]`` keys at startup does not follow,
+so those keys are kept to the ones a restart is not needed for -- see
+``write_strawberry``.
+
+Fusion is palette-driven but shaped like 2011, so the style sheet reshapes it:
+rounded controls, thin scrollbars, flat headers, round transport buttons. Every
+color in it is a ``palette(...)`` reference, so a palette swap recolors the
+reshaped widgets too -- see ``STYLESHEET``.
+
+Run it by hand, or let the ``theme-set`` hook run it on every theme switch.
+"""
+
+import argparse
+import colorsys
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tomllib
+
+HOME = os.path.expanduser("~")
+THEME_DIR = os.path.join(HOME, ".local/state/omarchy/current/theme")
+QT6CT_DIR = os.path.join(HOME, ".config/qt6ct")
+QT6CT_CONF = os.path.join(QT6CT_DIR, "qt6ct.conf")
+QT6CT_COLORS = os.path.join(QT6CT_DIR, "colors", "omarchy.conf")
+QT6CT_STYLESHEET = os.path.join(QT6CT_DIR, "qss", "omarchy-modern.qss")
+KVANTUM_DIR = os.path.join(HOME, ".config/Kvantum")
+STRAWBERRY_CONF = os.path.join(HOME, ".config/strawberry/strawberry.conf")
+
+# Stock theme the Omarchy Kvantum theme is recolored from. Chosen because it is
+# flat, and its palette separates cleanly into low-saturation chrome and a
+# single high-saturation accent hue -- exactly the split `retint` keys off.
+KVANTUM_BASE = "/usr/share/Kvantum/KvArcDark"
+KVANTUM_BASE_NAME = "KvArcDark"
+KVANTUM_THEME_NAME = "Omarchy"
+
+# A source color this desaturated is chrome, not accent.
+NEUTRAL_SATURATION_MAX = 0.35
+
+# Lightness of the dominant accent in the base theme's SVG (#5294e2). Other
+# chromatic colors keep their offset from it, so highlight/hover/pressed shades
+# stay distinguishable after retinting.
+BASE_ACCENT_LIGHTNESS = 0.604
+
+# Lightness anchors tying the base theme's ramp to the Omarchy ramp. Each entry
+# is (base lightness, name of the Omarchy color it should land on).
+NEUTRAL_ANCHORS = [
+    (0.255, "background"),        # base theme's window color
+    (0.706, "foreground"),        # base theme's body text
+    (0.843, "bright_foreground"), # base theme's brightest chrome
+]
+
+# Hues in this band read as "the highlight", not "blue", so they follow the
+# theme's accent rather than its blue.
+ACCENT_HUE_BAND = (190.0, 250.0)
+
+# Omarchy colors a chromatic source color may be matched to, by hue.
+SEMANTIC_COLORS = ["red", "orange", "yellow", "green", "cyan", "blue", "magenta"]
+
+
+# ---------------------------------------------------------------------------
+# Color primitives. Colors travel as (r, g, b) float triples in 0..1.
+# ---------------------------------------------------------------------------
+
+def parse_hex(text):
+    """#abc, #aabbcc, or a bare name -> (r, g, b) floats, or None."""
+    text = text.strip()
+    named = {
+        "white": "#ffffff",
+        "black": "#000000",
+        "red": "#ff0000",
+        "transparent": None,
+    }
+    if text.lower() in named:
+        text = named[text.lower()]
+        if text is None:
+            return None
+    if not text.startswith("#"):
+        return None
+    digits = text[1:]
+    if len(digits) == 3:
+        digits = "".join(ch * 2 for ch in digits)
+    if len(digits) != 6:
+        return None
+    try:
+        return tuple(int(digits[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    except ValueError:
+        return None
+
+
+def to_hex(rgb):
+    return "#" + "".join(f"{round(max(0.0, min(1.0, c)) * 255):02x}" for c in rgb)
+
+
+def to_argb_hex(rgb, alpha=255):
+    """qt6ct color-scheme format: #aarrggbb."""
+    return f"#{alpha:02x}" + to_hex(rgb)[1:]
+
+
+def hls_of(rgb):
+    hue, lightness, saturation = colorsys.rgb_to_hls(*rgb)
+    return hue * 360.0, lightness, saturation
+
+
+def from_hls(hue, lightness, saturation):
+    return colorsys.hls_to_rgb((hue % 360.0) / 360.0, clamp(lightness), clamp(saturation))
+
+
+def clamp(value, low=0.0, high=1.0):
+    return max(low, min(high, value))
+
+
+def mix(first, second, amount):
+    return tuple(a * (1 - amount) + b * amount for a, b in zip(first, second))
+
+
+def relative_luminance(rgb):
+    channels = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+def hue_distance(first, second):
+    delta = abs(first - second) % 360.0
+    return min(delta, 360.0 - delta)
+
+
+def interpolate_hue(first, second, amount):
+    delta = ((second - first + 180.0) % 360.0) - 180.0
+    return (first + delta * amount) % 360.0
+
+
+# ---------------------------------------------------------------------------
+# The Omarchy palette
+# ---------------------------------------------------------------------------
+
+class Palette:
+    """The theme's colors.toml, plus the derived colors Qt needs."""
+
+    def __init__(self, raw):
+        self.raw = raw
+        self.rgb = {}
+        for name, value in raw.items():
+            if isinstance(value, str):
+                parsed = parse_hex(value)
+                if parsed:
+                    self.rgb[name] = parsed
+        for name in ("background", "foreground", "accent"):
+            if name not in self.rgb:
+                raise SystemExit(f"colors.toml is missing a usable '{name}'")
+
+        self.background = self.rgb["background"]
+        self.foreground = self.rgb["foreground"]
+        self.accent = self.rgb["accent"]
+        self.dark_background = self.get("dark_background", self.shade(self.background, -0.25))
+        self.darker_background = self.get("darker_background", self.shade(self.background, -0.45))
+        self.lighter_background = self.get("lighter_background", self.shade(self.background, 0.35))
+        self.bright_foreground = self.get("bright_foreground", self.shade(self.foreground, 0.25))
+        self.light_foreground = self.get("light_foreground", self.shade(self.foreground, 0.12))
+        self.selection = self.get("selection", mix(self.background, self.accent, 0.35))
+        self.muted = self.get("muted", mix(self.background, self.foreground, 0.45))
+        self.is_dark = relative_luminance(self.background) < relative_luminance(self.foreground)
+
+    def get(self, name, fallback):
+        return self.rgb.get(name, fallback)
+
+    @staticmethod
+    def shade(rgb, amount):
+        """Positive amount lightens toward white, negative darkens toward black."""
+        target = (1.0, 1.0, 1.0) if amount > 0 else (0.0, 0.0, 0.0)
+        return mix(rgb, target, abs(amount))
+
+    def contrasting(self, rgb):
+        """Whichever of the theme's extremes reads legibly on `rgb`."""
+        light, dark = self.bright_foreground, self.darker_background
+        if abs(relative_luminance(rgb) - relative_luminance(light)) > \
+           abs(relative_luminance(rgb) - relative_luminance(dark)):
+            return light
+        return dark
+
+
+def load_palette(theme_dir):
+    path = os.path.join(theme_dir, "colors.toml")
+    if not os.path.exists(path):
+        raise SystemExit(f"no colors.toml at {path}")
+    with open(path, "rb") as handle:
+        return Palette(tomllib.load(handle))
+
+
+# ---------------------------------------------------------------------------
+# Retinting: map an arbitrary source color onto the Omarchy palette
+# ---------------------------------------------------------------------------
+
+class Retinter:
+    """Maps the base Kvantum theme's colors onto an Omarchy palette.
+
+    Chrome (low saturation) is re-anchored onto the Omarchy lightness ramp and
+    picks up the theme's own tint; chromatic colors keep their lightness offset
+    but adopt the nearest Omarchy hue, with the blue band routed to the accent
+    because in a Kvantum theme that band *is* the highlight color.
+    """
+
+    def __init__(self, palette):
+        self.palette = palette
+        self.anchors = self._build_anchors()
+        _, self.dark_lightness, self.dark_saturation = hls_of(palette.background)
+        self.dark_hue, _, _ = hls_of(palette.background)
+        self.light_hue, self.light_lightness, self.light_saturation = hls_of(palette.foreground)
+
+    def _build_anchors(self):
+        points = [(0.0, 0.0)]
+        for source_lightness, color_name in NEUTRAL_ANCHORS:
+            _, lightness, _ = hls_of(getattr(self.palette, color_name))
+            points.append((source_lightness, lightness))
+        # Clamp the top of the ramp: pure white in a dark theme's SVG is either
+        # an invisible mask or the brightest highlight, and the theme's own
+        # brightest color is the right stand-in for both.
+        _, brightest, _ = hls_of(self.palette.bright_foreground)
+        points.append((1.0, max(brightest, points[-1][1])))
+        points.sort()
+        # Keep the ramp monotonic so ordering in the source survives.
+        monotonic = [points[0]]
+        for source, target in points[1:]:
+            if source > monotonic[-1][0] and target >= monotonic[-1][1]:
+                monotonic.append((source, target))
+        return monotonic
+
+    def _remap_lightness(self, lightness):
+        for (low_source, low_target), (high_source, high_target) in zip(self.anchors, self.anchors[1:]):
+            if lightness <= high_source:
+                span = high_source - low_source
+                position = 0.0 if span == 0 else (lightness - low_source) / span
+                return low_target + (high_target - low_target) * position
+        return self.anchors[-1][1]
+
+    def _semantic_match(self, hue):
+        low, high = ACCENT_HUE_BAND
+        if low <= hue <= high:
+            return self.palette.accent
+        best, best_distance = self.palette.accent, 1e9
+        for name in SEMANTIC_COLORS:
+            candidate = self.palette.rgb.get(name)
+            if candidate is None:
+                continue
+            candidate_hue, _, saturation = hls_of(candidate)
+            if saturation < 0.12:  # too grey to carry a hue
+                continue
+            distance = hue_distance(hue, candidate_hue)
+            if distance < best_distance:
+                best, best_distance = candidate, distance
+        return best
+
+    def retint(self, rgb):
+        hue, lightness, saturation = hls_of(rgb)
+        if saturation < NEUTRAL_SATURATION_MAX:
+            target_lightness = self._remap_lightness(lightness)
+            # How far up the chrome ramp this color sits, 0 at black and 1 at
+            # the theme's foreground; the tint follows it.
+            position = clamp(target_lightness / max(self.light_lightness, 1e-6))
+            tint_strength = clamp(saturation / 0.15) if saturation > 0 else 0.35
+            target_hue = interpolate_hue(self.dark_hue, self.light_hue, position)
+            base_saturation = self.dark_saturation * (1 - position) + self.light_saturation * position
+            return from_hls(target_hue, target_lightness, base_saturation * tint_strength)
+
+        target = self._semantic_match(hue)
+        target_hue, target_lightness, target_saturation = hls_of(target)
+        offset = (lightness - BASE_ACCENT_LIGHTNESS) * 0.85
+        return from_hls(target_hue, target_lightness + offset, target_saturation)
+
+
+HEX_PATTERN = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})(?![0-9a-fA-F])")
+
+
+def retint_text(text, retinter):
+    """Rewrite every hex color in `text`. Trailing 2-digit alpha is preserved."""
+    def replace(match):
+        rgb = parse_hex(match.group(0))
+        return to_hex(retinter.retint(rgb)) if rgb else match.group(0)
+    return HEX_PATTERN.sub(replace, text)
+
+
+# ---------------------------------------------------------------------------
+# qt6ct
+# ---------------------------------------------------------------------------
+
+# QPalette::ColorRole order, which is the order qt6ct writes.
+PALETTE_ROLES = [
+    "WindowText", "Button", "Light", "Midlight", "Dark", "Mid", "Text",
+    "BrightText", "ButtonText", "Base", "Window", "Shadow", "Highlight",
+    "HighlightedText", "Link", "LinkVisited", "AlternateBase", "NoRole",
+    "ToolTipBase", "ToolTipText", "PlaceholderText",
+]
+
+
+def build_color_group(palette, *, highlight, text, disabled=False):
+    """One qt6ct color group: the 21 QPalette roles, in enum order."""
+    dim = palette.muted if disabled else None
+    roles = {
+        "WindowText": dim or text,
+        "Button": palette.lighter_background,
+        "Light": palette.shade(palette.lighter_background, 0.22),
+        "Midlight": mix(palette.lighter_background, palette.foreground, 0.18),
+        "Dark": palette.darker_background,
+        "Mid": mix(palette.background, palette.lighter_background, 0.5),
+        "Text": dim or text,
+        "BrightText": palette.bright_foreground,
+        "ButtonText": dim or text,
+        "Base": palette.dark_background,
+        "Window": palette.background,
+        "Shadow": palette.shade(palette.darker_background, -0.6),
+        "Highlight": palette.muted if disabled else highlight,
+        "HighlightedText": dim or palette.contrasting(highlight),
+        "Link": palette.get("cyan", palette.accent),
+        "LinkVisited": palette.get("magenta", palette.accent),
+        "AlternateBase": palette.background,
+        "NoRole": (1.0, 1.0, 1.0),
+        "ToolTipBase": palette.lighter_background,
+        "ToolTipText": text,
+        "PlaceholderText": palette.muted,
+    }
+    alphas = {"PlaceholderText": 0x80}
+    return ", ".join(to_argb_hex(roles[role], alphas.get(role, 0xFF)) for role in PALETTE_ROLES)
+
+
+def write_qt6ct(palette, icon_theme, ui_font):
+    os.makedirs(os.path.dirname(QT6CT_COLORS), exist_ok=True)
+    scheme = "\n".join([
+        "# Generated by omarchy-qt-theme. Regenerated on every theme switch.",
+        "[ColorScheme]",
+        "active_colors=" + build_color_group(
+            palette, highlight=palette.accent, text=palette.foreground),
+        "disabled_colors=" + build_color_group(
+            palette, highlight=palette.accent, text=palette.foreground, disabled=True),
+        "inactive_colors=" + build_color_group(
+            palette, highlight=palette.selection, text=palette.foreground),
+        "",
+    ])
+    write_if_changed(QT6CT_COLORS, scheme)
+    write_if_changed(QT6CT_STYLESHEET, build_stylesheet(palette))
+
+    managed = {
+        # Fusion draws every widget from the QPalette, so a running app
+        # retints the moment qt6ct reloads the palette below. Kvantum parses
+        # its SVG and kvconfig once at startup and has no config watcher at
+        # all, so under `style: kvantum` a theme switch only reaches an app
+        # that is restarted. The Kvantum theme is still generated, so this is
+        # a one-key change if the KvArcDark chrome is wanted back.
+        "style": "Fusion",
+        "color_scheme_path": QT6CT_COLORS,
+        "custom_palette": "true",
+        "standard_dialogs": "default",
+        "icon_theme": icon_theme,
+    }
+    conf = patch_ini(read_text(QT6CT_CONF), "Appearance", managed)
+    # qt6ct applies these sheets on top of Fusion for every Qt6 app it themes.
+    conf = patch_ini(conf, "Interface", {"stylesheets": QT6CT_STYLESHEET})
+    conf = patch_ini(conf, "Fonts", {"general": ui_font})
+    write_if_changed(QT6CT_CONF, conf)
+    notify_qt6ct(QT6CT_CONF)
+
+
+def notify_qt6ct(conf_path):
+    """Make running Qt apps re-read the palette.
+
+    qt6ct watches the ``~/.config/qt6ct`` DIRECTORY, not the ``colors/``
+    subdirectory the palette lives in, and its watch mask includes
+    ``IN_ATTRIB`` -- which a directory watch does report for a direct child.
+    So touching ``qt6ct.conf`` is what fires
+    ``directoryChanged -> updateSettings -> loadColorScheme -> setPalette``,
+    even on a switch that leaves the file's contents identical. qt6ct debounces
+    for a few seconds, so the retint lags the rest of the desktop slightly.
+    """
+    if not os.path.exists(conf_path):
+        return
+    os.utime(conf_path, None)
+
+
+# ---------------------------------------------------------------------------
+# The Qt style sheet
+#
+# Shapes only. Every color is a `palette(...)` role, so the sheet survives a
+# palette swap under a running app -- which is the whole reason the style stays
+# Fusion instead of Kvantum. qt6ct also re-applies the sheet itself on the same
+# signal that reloads the palette (measured: a rule edited under a running
+# qt6ct took effect without a restart), so a regenerated sheet lands live too.
+#
+# Roles, as this generator fills them: `window` is the chrome, `base` the sunken
+# surfaces (a shade past `window`), `button` a shade the other way, `light` and
+# `midlight` the two steps past `button` that hover uses, `mid` the border and
+# groove color, `dark` the deepest shade, `highlight` the theme's accent.
+#
+# The `#name` rules target Strawberry's own widgets by object name, because
+# Strawberry's argument parser eats Qt's `-stylesheet` before QApplication sees
+# it and so cannot take a sheet of its own.
+# ---------------------------------------------------------------------------
+
+STYLESHEET = """\
+/* Generated by omarchy-qt-theme. Regenerated on every theme switch.
+ * Shapes only -- every color is a palette() role, so this sheet follows the
+ * Omarchy theme instead of pinning colors to the theme it was written under.
+ */
+
+/* Buttons */
+
+QPushButton {
+    background: palette(button);
+    border: 1px solid palette(mid);
+    border-radius: 6px;
+    padding: 5px 14px;
+    min-height: 18px;
+}
+
+QPushButton:hover { background: palette(midlight); }
+QPushButton:pressed { background: palette(mid); }
+QPushButton:default { border-color: palette(highlight); }
+QPushButton:disabled { color: palette(mid); border-color: palette(dark); }
+
+QToolButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 3px;
+}
+
+QToolButton:hover { background: palette(midlight); }
+QToolButton:pressed, QToolButton:on { background: palette(mid); }
+
+/* Text entry and drop-downs */
+
+QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {
+    background: palette(base);
+    border: 1px solid palette(mid);
+    border-radius: 6px;
+    padding: 4px 8px;
+    min-height: 18px;
+    selection-background-color: palette(highlight);
+    selection-color: palette(highlighted-text);
+}
+
+QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QSpinBox:focus,
+QDoubleSpinBox:focus, QComboBox:focus, QComboBox:on {
+    border-color: palette(highlight);
+}
+
+/* No ::drop-down rule: styling that subcontrol drops Fusion's arrow, and a
+ * QComboBox with no arrow reads as a text field. */
+
+QComboBox QAbstractItemView {
+    background: palette(base);
+    border: 1px solid palette(mid);
+    padding: 3px;
+    selection-background-color: palette(highlight);
+}
+
+/* Lists, trees, and the playlist */
+
+QAbstractScrollArea, QTreeView, QListView, QTableView { border: none; }
+QTreeView, QListView, QTableView { background: palette(base); }
+
+QTreeView::item, QListView::item, QTableView::item {
+    border: none;
+    padding: 4px 3px;
+}
+
+QTreeView::item:hover, QListView::item:hover { background: palette(window); }
+
+QTreeView::item:selected, QListView::item:selected, QTableView::item:selected {
+    background: palette(highlight);
+    color: palette(highlighted-text);
+}
+
+QHeaderView { background: transparent; border: none; }
+
+QHeaderView::section {
+    background: palette(window);
+    color: palette(window-text);
+    border: none;
+    border-bottom: 1px solid palette(mid);
+    padding: 6px 8px;
+}
+
+QHeaderView::section:hover { background: palette(mid); }
+
+/* Tabs */
+
+QTabWidget::pane { border: 1px solid palette(mid); border-radius: 8px; }
+QTabBar { qproperty-drawBase: 0; }
+
+QTabBar::tab {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    margin: 2px 1px;
+    padding: 6px 12px;
+}
+
+QTabBar::tab:hover { background: palette(mid); }
+QTabBar::tab:selected { background: palette(button); color: palette(bright-text); }
+
+/* Scrollbars: a thin handle on an empty track, no step arrows. */
+
+QScrollBar { background: transparent; border: none; }
+QScrollBar:vertical { width: 14px; margin: 0; }
+QScrollBar:horizontal { height: 14px; margin: 0; }
+QScrollBar::handle { background: palette(mid); border-radius: 3px; }
+QScrollBar::handle:vertical { min-height: 36px; margin: 3px 4px; }
+QScrollBar::handle:horizontal { min-width: 36px; margin: 4px 3px; }
+QScrollBar::handle:hover { background: palette(midlight); }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+/* Sliders: the seek bar and the volume control. */
+
+QSlider::groove:horizontal { height: 4px; background: palette(mid); border-radius: 2px; }
+QSlider::groove:vertical { width: 4px; background: palette(mid); border-radius: 2px; }
+QSlider::sub-page:horizontal, QSlider::add-page:vertical {
+    background: palette(highlight);
+    border-radius: 2px;
+}
+
+QSlider::handle {
+    background: palette(highlight);
+    border: 2px solid palette(base);
+    border-radius: 8px;
+    width: 12px;
+    height: 12px;
+}
+
+QSlider::handle:horizontal { margin: -6px 0; }
+QSlider::handle:vertical { margin: 0 -6px; }
+QSlider::handle:hover { background: palette(bright-text); }
+
+QProgressBar {
+    background: palette(dark);
+    border: none;
+    border-radius: 4px;
+    color: palette(window-text);
+    min-height: 8px;
+    text-align: center;
+}
+
+QProgressBar::chunk { background: palette(highlight); border-radius: 4px; }
+
+/* Menus. The left padding is the icon column Fusion would have reserved. */
+
+QMenu { background: palette(window); border: 1px solid palette(mid); padding: 6px; }
+QMenu::item { border-radius: 4px; padding: 6px 24px 6px 28px; }
+QMenu::item:selected { background: palette(highlight); color: palette(highlighted-text); }
+QMenu::item:disabled { color: palette(mid); }
+QMenu::separator { background: palette(mid); height: 1px; margin: 5px 8px; }
+QMenu::icon { padding-left: 8px; }
+
+QMenuBar { background: palette(window); border: none; }
+QMenuBar::item { background: transparent; border-radius: 6px; padding: 5px 10px; }
+QMenuBar::item:selected { background: palette(mid); }
+
+/* Chrome */
+
+QToolBar { background: palette(window); border: none; padding: 3px; spacing: 4px; }
+QToolBar::separator { background: palette(mid); width: 1px; margin: 4px 6px; }
+QStatusBar { background: palette(window); border: none; }
+QStatusBar::item { border: none; }
+QSplitter::handle { background: transparent; }
+QSplitter::handle:horizontal { width: 6px; }
+QSplitter::handle:vertical { height: 6px; }
+
+QToolTip {
+    background: palette(base);
+    color: palette(text);
+    border: 1px solid palette(mid);
+    border-radius: 6px;
+    padding: 5px 7px;
+}
+
+QGroupBox {
+    border: 1px solid palette(mid);
+    border-radius: 8px;
+    margin-top: 12px;
+    padding: 10px 8px 8px 8px;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 10px;
+    padding: 0 5px;
+}
+
+QCheckBox, QRadioButton { spacing: 7px; }
+
+/* Strawberry's two tab bars.
+ *
+ * On a playlist tab, only the label sits inside the sheet's padding. The close
+ * glyph is Qt's own close button, which takes a margin of its own, and the
+ * favorite star is painted by Strawberry at a fixed offset from the tab rect,
+ * so no rule here can inset it -- the tab's margin is what gives it air.
+ * Padding therefore stays near zero (the name hugs both glyphs) and the space
+ * goes into the margin between tabs instead.
+ */
+
+FancyTabBar::tab {
+    /* Icon-only sidebar. Qt reserves label space to the right of the icon, so
+     * padding alone lands lopsided; `max-width` clamps that reserve away, and
+     * the padding is then what shows on each side. Measured with this pair:
+     * a 38px icon in a 62px tab, 12px of it left and 11px right. Revisit both
+     * numbers if the sidebar is switched to a mode that shows labels. */
+    min-width: 30px;
+    max-width: 30px;
+    padding: 8px 10px;
+    margin: 1px;
+}
+
+PlaylistTabBar::tab { margin: 2px 8px; padding: 3px 0; }
+PlaylistTabBar::close-button { margin-left: 0; margin-right: 8px; }
+
+/* Strawberry's transport controls, scoped by their object names. */
+
+#back_button, #forward_button, #stop_button, #love_button {
+    border-radius: 15px;
+    min-width: 30px;
+    min-height: 30px;
+    padding: 4px;
+    qproperty-iconSize: 20px 20px;
+}
+
+#pause_play_button {
+    border-radius: 19px;
+    min-width: 38px;
+    min-height: 38px;
+    padding: 4px;
+    qproperty-iconSize: 26px 26px;
+}
+"""
+
+# Strawberry bundles its own tab-close icon -- a red box no icon theme overrides
+# -- so the sheet hands the subcontrol Breeze's monochrome glyph instead. Breeze
+# ships one per background lightness, and the sheet is regenerated (and
+# re-applied) on every theme switch, so the glyph follows dark/light. A `url()`
+# that does not resolve draws nothing at all, hence the existence check.
+CLOSE_ICONS = {
+    "dark": "/usr/share/icons/breeze-dark/actions/16/window-close.svg",
+    "light": "/usr/share/icons/breeze/actions/16/window-close.svg",
+}
+
+CLOSE_BUTTON_RULES = """
+QTabBar::close-button {{
+    image: url({icon});
+    width: 14px;
+    height: 14px;
+}}
+
+QTabBar::close-button:hover {{ background: palette(mid); border-radius: 3px; }}
+"""
+
+
+def build_stylesheet(palette):
+    """The sheet, plus the rules that depend on what is installed."""
+    icon = CLOSE_ICONS["dark" if palette.is_dark else "light"]
+    if not os.path.exists(icon):
+        return STYLESHEET
+    return STYLESHEET + CLOSE_BUTTON_RULES.format(icon=icon)
+
+
+# ---------------------------------------------------------------------------
+# Kvantum
+# ---------------------------------------------------------------------------
+
+def write_kvantum(palette, retinter):
+    if not os.path.isdir(KVANTUM_BASE):
+        print(f"skipping Kvantum: {KVANTUM_BASE} is not installed", file=sys.stderr)
+        return
+    theme_dir = os.path.join(KVANTUM_DIR, KVANTUM_THEME_NAME)
+    os.makedirs(theme_dir, exist_ok=True)
+
+    svg = read_text(os.path.join(KVANTUM_BASE, f"{KVANTUM_BASE_NAME}.svg"))
+    write_if_changed(os.path.join(theme_dir, f"{KVANTUM_THEME_NAME}.svg"),
+                     retint_text(svg, retinter))
+
+    config = read_text(os.path.join(KVANTUM_BASE, f"{KVANTUM_BASE_NAME}.kvconfig"))
+    config = retint_text(config, retinter)
+    config = retint_named_colors(config, retinter)
+    config = patch_ini(config, "%General", {
+        "author": "omarchy-qt-theme",
+        "comment": f"Generated from the Omarchy palette (base: {KVANTUM_BASE_NAME})",
+        "translucent_windows": "false",
+        "reduce_window_opacity": "0",
+    })
+    config = patch_ini(config, "GeneralColors", kvantum_general_colors(palette))
+    write_if_changed(os.path.join(theme_dir, f"{KVANTUM_THEME_NAME}.kvconfig"), config)
+
+    write_if_changed(os.path.join(KVANTUM_DIR, "kvantum.kvconfig"),
+                     patch_ini(read_text(os.path.join(KVANTUM_DIR, "kvantum.kvconfig")),
+                               "General", {"theme": KVANTUM_THEME_NAME}))
+
+
+def kvantum_general_colors(palette):
+    on_accent = palette.contrasting(palette.accent)
+    return {
+        "window.color": to_hex(palette.background),
+        "base.color": to_hex(palette.dark_background),
+        "alt.base.color": to_hex(palette.background),
+        "button.color": to_hex(palette.lighter_background),
+        "light.color": to_hex(palette.shade(palette.lighter_background, 0.22)),
+        "mid.light.color": to_hex(mix(palette.background, palette.lighter_background, 0.5)),
+        "dark.color": to_hex(palette.darker_background),
+        "mid.color": to_hex(palette.selection),
+        "highlight.color": to_hex(palette.accent),
+        "inactive.highlight.color": to_hex(palette.selection),
+        "text.color": to_hex(palette.foreground),
+        "window.text.color": to_hex(palette.foreground),
+        "button.text.color": to_hex(palette.foreground),
+        "disabled.text.color": to_hex(palette.muted),
+        "tooltip.text.color": to_hex(palette.foreground),
+        "highlight.text.color": to_hex(on_accent),
+        "link.color": to_hex(palette.get("cyan", palette.accent)),
+        "link.visited.color": to_hex(palette.get("magenta", palette.accent)),
+        "progress.indicator.text.color": to_hex(on_accent),
+    }
+
+
+NAMED_COLOR_PATTERN = re.compile(r"(?<==)\s*(white|black)\s*$", re.IGNORECASE | re.MULTILINE)
+
+
+def retint_named_colors(text, retinter):
+    """Kvantum configs use bare `white`/`black`; pin them to the theme's ends."""
+    replacements = {
+        "white": to_hex(retinter.palette.bright_foreground),
+        "black": to_hex(retinter.palette.darker_background),
+    }
+    return NAMED_COLOR_PATTERN.sub(lambda m: replacements[m.group(1).lower()], text)
+
+
+# ---------------------------------------------------------------------------
+# Strawberry
+# ---------------------------------------------------------------------------
+
+def write_strawberry(palette):
+    if not os.path.exists(STRAWBERRY_CONF):
+        print(f"skipping Strawberry: no config at {STRAWBERRY_CONF}", file=sys.stderr)
+        return
+    managed = {
+        # Follow the Qt palette rather than Strawberry's own color overrides;
+        # qt6ct and Kvantum already carry the theme.
+        "use-custom-color-set": "false",
+        # Left tab strip. Strawberry's "system color" path paints it as a
+        # washed gradient that reads far lighter than the rest of the window,
+        # so pin it flat to the theme's own background instead.
+        "tab_system_color": "false",
+        "tab_gradient": "false",
+        "tab_color": qcolor_variant(palette.background),
+        # Take icons from the (modern, flat) system theme rather than the
+        # dated set Strawberry bundles.
+        "system_icons": "true",
+        # No playlist backdrop. Strawberry's stock choice is a full-bleed
+        # strawberry that fights every Omarchy palette; 1 is "no background
+        # image". (0 is that default image, and 2 is a custom file.)
+        "background_image_type": "1",
+    }
+    # Which row is playing. Strawberry bakes this color into cached pixmaps and
+    # only rebuilds them from `QPalette::Highlight` when the key is absent, so
+    # leaving it unset is what makes the playing row follow a theme switch
+    # without restarting Strawberry.
+    unset = ["playlist_playing_song_color"]
+    write_if_changed(STRAWBERRY_CONF,
+                     patch_ini(read_text(STRAWBERRY_CONF), "Appearance",
+                               managed, unset))
+
+
+# ---------------------------------------------------------------------------
+# QSettings INI encoding
+#
+# QSettings has no string form for QColor, so it writes the QDataStream blob as
+# `@Variant(...)` with its own escaping. Both are reimplemented here so the
+# generated file is byte-identical to one Strawberry would have written.
+# ---------------------------------------------------------------------------
+
+QMETATYPE_QCOLOR = 67
+QCOLOR_SPEC_RGB = 1
+
+
+def qcolor_variant(rgb, alpha=255):
+    """A QColor as QSettings' INI `@Variant(...)` form.
+
+    QSettings serializes the QVariant with QDataStream at version Qt_4_0 --
+    old enough that no is-null byte is written -- then escapes the resulting
+    latin-1 string as a whole, quotes included.
+    """
+    channels = [round(c * 255) * 0x101 for c in rgb]
+    payload = struct.pack(
+        ">IBHHHHH",
+        QMETATYPE_QCOLOR,
+        QCOLOR_SPEC_RGB,
+        alpha * 0x101,
+        channels[0], channels[1], channels[2],
+        0,  # pad
+    )
+    return ini_escape(b"@Variant(" + payload + b")")
+
+
+def ini_escape(payload):
+    """QSettings' iniEscapedString, for a latin-1 byte payload."""
+    simple = {0x07: "\\a", 0x08: "\\b", 0x0C: "\\f", 0x0A: "\\n",
+              0x0D: "\\r", 0x09: "\\t", 0x0B: "\\v",
+              0x22: '\\"', 0x5C: "\\\\"}
+    hex_digits = set(b"0123456789abcdefABCDEF")
+    out = []
+    escape_next_if_digit = False
+    needs_quotes = False
+    for byte in payload:
+        if byte in b";,=":
+            needs_quotes = True
+        if escape_next_if_digit and byte in hex_digits:
+            out.append("\\x%x" % byte)
+            continue
+        escape_next_if_digit = False
+        if byte == 0:
+            out.append("\\0")
+            escape_next_if_digit = True
+        elif byte in simple:
+            out.append(simple[byte])
+        elif byte <= 0x1F or byte >= 0x7F:
+            out.append("\\x%x" % byte)
+            escape_next_if_digit = True
+        else:
+            out.append(chr(byte))
+    text = "".join(out)
+    if needs_quotes or text.startswith(" ") or text.endswith(" "):
+        text = '"' + text + '"'
+    return text
+
+
+# ---------------------------------------------------------------------------
+# INI editing that leaves everything it does not manage untouched
+# ---------------------------------------------------------------------------
+
+SECTION_PATTERN = re.compile(r"^\[(.*)\]\s*$")
+
+
+def ini_key(line):
+    """The key an INI line assigns, or None if the line assigns nothing."""
+    if "=" not in line:
+        return None
+    return line.split("=", 1)[0].strip()
+
+
+def patch_ini(text, section, values, unset=()):
+    """Set `values` and drop `unset` inside `[section]`, keeping every other byte."""
+    lines = text.splitlines() if text else []
+    start = end = None
+    for index, line in enumerate(lines):
+        match = SECTION_PATTERN.match(line)
+        if not match:
+            continue
+        if start is None and match.group(1) == section:
+            start = index
+        elif start is not None:
+            end = index
+            break
+    if start is None:
+        body = [f"[{section}]"] + [f"{key}={value}" for key, value in values.items()]
+        if lines and lines[-1].strip():
+            lines.append("")
+        return "\n".join(lines + body) + "\n"
+
+    if end is None:
+        end = len(lines)
+    body = [line for line in lines[start + 1:end] if ini_key(line) not in unset]
+    remaining = dict(values)
+    for index, line in enumerate(body):
+        key = ini_key(line)
+        if key in remaining:
+            body[index] = f"{key}={remaining.pop(key)}"
+    trailing = len(body)
+    while trailing > 0 and not body[trailing - 1].strip():
+        trailing -= 1
+    body[trailing:trailing] = [f"{key}={value}" for key, value in remaining.items()]
+    return "\n".join(lines[:start + 1] + body + lines[end:]) + "\n"
+
+
+def read_text(path):
+    if not os.path.exists(path):
+        return ""
+    with open(path, "r", encoding="utf-8", errors="surrogateescape") as handle:
+        return handle.read()
+
+
+def write_if_changed(path, text):
+    if read_text(path) == text:
+        return False
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.exists(path) and not os.path.exists(path + ".omarchy-qt-theme.bak"):
+        shutil.copy2(path, path + ".omarchy-qt-theme.bak")
+    temporary = path + ".tmp"
+    with open(temporary, "w", encoding="utf-8", errors="surrogateescape") as handle:
+        handle.write(text)
+    os.replace(temporary, path)
+    return True
+
+
+# Monochrome, and drawn for Qt apps, which is what makes it read as one set next
+# to Strawberry's own bundled icons. Papirus is the flatter, prettier theme, but
+# its action icons are colored and its close glyph is a red box, so a toolbar
+# under it reads as a pile of unrelated stickers. Picked per mode so icon
+# outlines stay legible against the theme's background.
+PREFERRED_ICON_THEMES = {"dark": "breeze-dark", "light": "breeze"}
+
+ICON_THEME_DIRS = ("/usr/share/icons", os.path.join(HOME, ".local/share/icons"),
+                   os.path.join(HOME, ".icons"))
+
+
+def icon_theme_installed(name):
+    return any(os.path.isdir(os.path.join(root, name)) for root in ICON_THEME_DIRS)
+
+
+def gsettings_interface(key):
+    """One `org.gnome.desktop.interface` key, or None if it cannot be read."""
+    if not shutil.which("gsettings"):
+        return None
+    try:
+        result = subprocess.run(
+            ["gsettings", "get", "org.gnome.desktop.interface", key],
+            capture_output=True, text=True, timeout=5, check=True)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    return result.stdout.strip().strip("'\"") or None
+
+
+def gtk_icon_theme():
+    """Whatever GTK is set to, as the fallback Qt should agree with."""
+    return gsettings_interface("icon-theme") or "Adwaita"
+
+
+def current_icon_theme(palette):
+    preferred = PREFERRED_ICON_THEMES["dark" if palette.is_dark else "light"]
+    return preferred if icon_theme_installed(preferred) else gtk_icon_theme()
+
+
+# Qt's fallback UI font is a decade behind whatever the desktop is set to, so Qt
+# apps borrow GTK's. `QFont::fromString` takes 16 comma-separated fields; only
+# the family, point size, and weight (400, regular) matter here.
+QFONT_FORMAT = '"{family},{size},-1,5,400,0,0,0,0,0,0,0,0,0,0,1"'
+FALLBACK_UI_FONT = "Adwaita Sans 11"
+
+# A GTK font-name is a Pango description: family, optional style words, size.
+PANGO_FONT_PATTERN = re.compile(r"^(?P<family>.+?)\s+(?P<size>\d+(?:\.\d+)?)$")
+
+
+def current_ui_font(requested=None):
+    """A UI font in the string form qt6ct writes fonts as.
+
+    `requested` and GTK's `font-name` are both Pango descriptions, so the first
+    of them that parses wins.
+    """
+    for description in (requested, gsettings_interface("font-name"),
+                        FALLBACK_UI_FONT):
+        match = PANGO_FONT_PATTERN.match((description or "").strip())
+        if match:
+            return QFONT_FORMAT.format(family=match["family"],
+                                       size=round(float(match["size"])))
+    raise SystemExit(f"unparsable font: {requested}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--theme-dir", default=THEME_DIR,
+                        help="directory holding colors.toml")
+    parser.add_argument("--icon-theme",
+                        help="icon theme for Qt apps (default: Papirus, "
+                             "falling back to GTK's)")
+    parser.add_argument("--ui-font",
+                        help="UI font for Qt apps, as 'Family Size' "
+                             "(default: GTK's)")
+    parser.add_argument("--print-palette", action="store_true",
+                        help="show the resolved palette and exit")
+    args = parser.parse_args()
+
+    palette = load_palette(args.theme_dir)
+    retinter = Retinter(palette)
+
+    if args.print_palette:
+        for name in ("background", "dark_background", "darker_background",
+                     "lighter_background", "foreground", "bright_foreground",
+                     "accent", "selection", "muted"):
+            print(f"{name:20} {to_hex(getattr(palette, name))}")
+        return
+
+    write_qt6ct(palette,
+                args.icon_theme or current_icon_theme(palette),
+                current_ui_font(args.ui_font))
+    write_kvantum(palette, retinter)
+    write_strawberry(palette)
+    print("Qt theme regenerated from " + os.path.join(args.theme_dir, "colors.toml"))
+
+
+if __name__ == "__main__":
+    main()

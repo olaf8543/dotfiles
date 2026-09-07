@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Tasks
+GenericName=Task list
+Comment=Google Tasks in the terminal
+Icon=org.gnome.Todo
+TryExec=gtasks-window
+Exec=gtasks-window
+Terminal=false
+StartupNotify=true
+StartupWMClass=org.gtasks.tasks
+Categories=Utility;
+Keywords=tasks;todo;google;

@@ -1,0 +1,112 @@
+# What this repo tracks. One entry per line:
+#
+#   <mode>  <path relative to $HOME>
+#
+# A bare path with no mode means `copy`.
+#
+#   link    ~/<path> becomes a symlink into home/<path>. Edits land in the repo
+#           the moment you save, with no `./dots pull` step. Use this for
+#           anything only YOU edit.
+#
+#   copy    ./dots pull copies live -> repo, ./dots install copies repo -> live.
+#           Use this where a PROGRAM also writes: generated theme files, app
+#           state, directories holding binaries this repo does not own. A
+#           symlink there would drag that churn into a public repo.
+#
+# The rule, short: link what you edit, copy what something else writes.
+#
+# Per-machine and generated files inside a linked tree are handled by
+# .gitignore, not by exclude.txt -- a linked path is never rsynced, so
+# exclude.txt cannot see it.
+
+# --- The quickshell shell (patched caelestia, runs beside omarchy-shell) -----
+link  shell
+
+# --- Desktop: hyprland, omarchy, caelestia ----------------------------------
+link  .config/hypr
+link  .config/omarchy
+link  .config/caelestia
+link  .config/quickshell
+
+# --- Scripts and launchers ---------------------------------------------------
+# Copy: this directory also holds uv, uvx and golangci-lint, which belong to
+# their own installers and are excluded.
+copy  .local/bin
+
+# --- Desktop entries -----------------------------------------------------------
+# Copy: application installers write here too.
+copy  .local/share/applications
+
+# --- Session environment ---------------------------------------------------------
+link  .config/environment.d
+copy  .config/user-dirs.dirs
+copy  .config/mimeapps.list
+copy  .config/xdg-terminals.list
+
+# --- Terminals --------------------------------------------------------------------
+link  .config/alacritty
+link  .config/ghostty
+link  .config/foot
+link  .config/kitty
+
+# --- Shells and prompt -------------------------------------------------------------
+link  .bashrc
+link  .bash_profile
+link  .profile
+link  .zshrc
+link  .config/fish
+link  .config/nushell
+link  .config/starship.toml
+link  .config/tmux
+link  .XCompose
+
+# --- Editors -------------------------------------------------------------------------
+link  .config/nvim
+
+# --- Waybar ----------------------------------------------------------------------------
+# Superseded by the two Quickshell bars, kept because it was tracked before.
+link  .config/waybar
+
+# --- Terminal tools -----------------------------------------------------------------
+link  .config/btop
+link  .config/htop
+link  .config/yazi
+link  .config/lazygit
+link  .config/fastfetch
+link  .config/cava
+link  .config/imv
+link  .config/nvtop
+link  .config/gtasks-tui
+link  .config/kanata.kbd
+
+# Copy: clipse writes clipboard history into its own config directory.
+copy  .config/clipse
+
+# --- Qt / GTK theming --------------------------------------------------------------
+# Copy: omarchy-qt-theme rewrites all of these on every theme switch.
+copy  .config/qt6ct
+copy  .config/Kvantum
+copy  .config/qtengine
+copy  .config/QtProject.conf
+copy  .config/gtk-3.0
+copy  .config/gtk-4.0
+
+# --- Media apps -----------------------------------------------------------------------
+# Copy: each of these rewrites its own config as you use it.
+copy  .config/strawberry
+copy  .config/kid3rc
+copy  .config/omarchy-ytmusic
+
+# --- Development -------------------------------------------------------------------------
+link  .gitconfig
+link  .gitignore_global
+link  .config/git
+link  .config/mise
+link  .config/uv
+
+# Copy: Go drops a telemetry token in here.
+copy  .config/go
+
+# --- Fonts and the dashboard's profile picture -------------------------------------------
+link  .config/fontconfig
+link  .face

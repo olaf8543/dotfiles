@@ -1,0 +1,257 @@
+#!/usr/bin/python3
+"""Bridge the active Omarchy theme into caelestia-shell's colour scheme.
+
+Reads the resolved Omarchy palette (via omarchy-theme-color --all) and writes
+~/.local/state/caelestia/scheme.json, which caelestia-shell watches and
+hot-reloads. Installed as an Omarchy theme-set hook so the caelestia bar
+retints on every `omarchy theme set`.
+
+The Material 3 tokens are derived relationally: containers mix towards the
+background, "on" colours pick the higher-contrast foreground, so the same
+formulas hold for light and dark themes.
+
+It also renders caelestia's Discord theme template with those colours, since
+that is normally done by `caelestia scheme set`, which this bridge replaces.
+That render imports the caelestia CLI's own python package, which is why the
+shebang names the system interpreter rather than whatever python3 is first on
+PATH -- a mise or venv python3 cannot see /usr/lib/python3.*/site-packages.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+STATE_DIR = os.path.expanduser("~/.local/state/caelestia")
+SCHEME_PATH = os.path.join(STATE_DIR, "scheme.json")
+OMARCHY_STATE = os.path.expanduser("~/.local/state/omarchy/current")
+
+
+def read_palette() -> dict[str, str]:
+    out = subprocess.run(
+        ["omarchy-theme-color", "--all"], check=True, capture_output=True, text=True
+    ).stdout
+    palette = {}
+    for line in out.splitlines():
+        key, _, value = line.partition("\t")
+        if value:
+            palette[key] = value
+    return palette
+
+
+def rgb(hexstr: str) -> tuple[int, int, int]:
+    hexstr = hexstr.lstrip("#")
+    return int(hexstr[0:2], 16), int(hexstr[2:4], 16), int(hexstr[4:6], 16)
+
+
+def hexs(r: float, g: float, b: float) -> str:
+    clamp = lambda v: max(0, min(255, round(v)))
+    return f"{clamp(r):02x}{clamp(g):02x}{clamp(b):02x}"
+
+
+def mix(a: str, b: str, t: float) -> str:
+    """Mix colour a towards colour b by t (0 = a, 1 = b)."""
+    ar, ag, ab = rgb(a)
+    br, bg, bb = rgb(b)
+    return hexs(ar + (br - ar) * t, ag + (bg - ag) * t, ab + (bb - ab) * t)
+
+
+def luminance(c: str) -> float:
+    r, g, b = (v / 255 for v in rgb(c))
+    return 0.299 * r + 0.587 * g + 0.114 * b
+
+
+def on_colour(base: str, dark_candidate: str, light_candidate: str) -> str:
+    """Pick the readable 'on' colour for a base colour."""
+    return light_candidate if luminance(base) < 0.5 else dark_candidate
+
+
+def accent_family(p: dict[str, str]) -> dict[str, str]:
+    """The Catppuccin-style accent names a caelestia scheme carries.
+
+    Nothing in the shell reads these -- it works in Material 3 tokens -- but
+    caelestia's templates do (the Discord theme wants $green, $mauve and
+    $yellow), so a scheme without them renders a theme in someone else's
+    colours. Each maps to the nearest hue Omarchy actually defines.
+    """
+    red = p.get("red", "ff5345")
+    green = p.get("green", "549e6a")
+    yellow = p.get("yellow", "459451")
+    blue = p.get("blue", p["accent"])
+    cyan = p.get("cyan", blue)
+    magenta = p.get("magenta", p["accent"])
+    return {
+        "rosewater": mix(p.get("bright_red", red), "ffffff", 0.4),
+        "flamingo": mix(p.get("bright_red", red), "ffffff", 0.2),
+        "pink": p.get("bright_magenta", mix(magenta, "ffffff", 0.3)),
+        "mauve": p.get("purple", magenta),
+        "red": red,
+        "maroon": p.get("bright_red", mix(red, "ffffff", 0.2)),
+        "peach": p.get("orange", mix(red, yellow, 0.5)),
+        "yellow": yellow,
+        "green": green,
+        "teal": mix(green, cyan, 0.5),
+        "sky": p.get("bright_cyan", mix(cyan, "ffffff", 0.2)),
+        "sapphire": cyan,
+        "blue": blue,
+        "lavender": p.get("bright_blue", mix(blue, "ffffff", 0.2)),
+    }
+
+
+def build_colours(p: dict[str, str]) -> dict[str, str]:
+    bg = p["background"]
+    fg = p["foreground"]
+    darker_bg = p.get("darker_background", mix(bg, "000000", 0.35))
+    dark_bg = p.get("dark_background", mix(bg, "000000", 0.2))
+    lighter_bg = p.get("lighter_background", mix(bg, fg, 0.15))
+    dark_fg = p.get("dark_foreground", mix(fg, bg, 0.3))
+    light_fg = p.get("light_foreground", mix(fg, "ffffff", 0.3))
+    bright_fg = p.get("bright_foreground", light_fg)
+    accent = p["accent"]
+    muted = p.get("muted", mix(fg, bg, 0.5))
+    selection = p.get("selection", mix(accent, bg, 0.7))
+    sel_fg = p.get("selection_foreground", bright_fg)
+    red = p.get("red", "ff5345")
+    green = p.get("green", "549e6a")
+    magenta = p.get("magenta", accent)
+
+    def on(base: str) -> str:
+        return on_colour(base, darker_bg, bright_fg)
+
+    def container(base: str) -> str:
+        return mix(base, bg, 0.72)
+
+    def fixed_family(base: str, prefix: str) -> dict[str, str]:
+        return {
+            f"{prefix}Fixed": mix(base, "ffffff", 0.7),
+            f"{prefix}FixedDim": mix(base, "ffffff", 0.5),
+            f"on{prefix[0].upper()}{prefix[1:]}Fixed": mix(base, "000000", 0.7),
+            f"on{prefix[0].upper()}{prefix[1:]}FixedVariant": mix(base, "000000", 0.45),
+        }
+
+    colours = {
+        "primary_paletteKeyColor": accent,
+        "secondary_paletteKeyColor": dark_fg,
+        "tertiary_paletteKeyColor": magenta,
+        "neutral_paletteKeyColor": muted,
+        "neutral_variant_paletteKeyColor": selection,
+        "background": bg,
+        "onBackground": fg,
+        "surface": bg,
+        "surfaceDim": dark_bg,
+        "surfaceBright": lighter_bg,
+        "surfaceContainerLowest": darker_bg,
+        "surfaceContainerLow": dark_bg,
+        "surfaceContainer": mix(bg, lighter_bg, 0.45),
+        "surfaceContainerHigh": mix(bg, lighter_bg, 0.7),
+        "surfaceContainerHighest": lighter_bg,
+        "onSurface": fg,
+        "surfaceVariant": selection,
+        "onSurfaceVariant": dark_fg,
+        "inverseSurface": fg,
+        "inverseOnSurface": bg,
+        "outline": muted,
+        "outlineVariant": mix(muted, bg, 0.55),
+        "shadow": "000000",
+        "scrim": "000000",
+        "surfaceTint": accent,
+        "primary": accent,
+        "onPrimary": on(accent),
+        "primaryContainer": selection,
+        "onPrimaryContainer": sel_fg,
+        "inversePrimary": mix(accent, fg, 0.4),
+        "secondary": dark_fg,
+        "onSecondary": on(dark_fg),
+        "secondaryContainer": container(dark_fg),
+        "onSecondaryContainer": light_fg,
+        "tertiary": magenta,
+        "onTertiary": on(magenta),
+        "tertiaryContainer": container(magenta),
+        "onTertiaryContainer": light_fg,
+        "error": red,
+        "onError": on(red),
+        "errorContainer": container(red),
+        "onErrorContainer": p.get("bright_red", mix(red, "ffffff", 0.4)),
+        "success": green,
+        "onSuccess": on(green),
+        "successContainer": container(green),
+        "onSuccessContainer": p.get("bright_green", mix(green, "ffffff", 0.4)),
+    }
+    colours.update(fixed_family(accent, "primary"))
+    colours.update(fixed_family(dark_fg, "secondary"))
+    colours.update(fixed_family(magenta, "tertiary"))
+    colours.update(accent_family(p))
+    for i in range(16):
+        colours[f"term{i}"] = p.get(f"color{i}", fg if i % 8 == 7 else bg).lstrip("#")
+    return {k: v.lstrip("#") for k, v in colours.items()}
+
+
+def theme_name() -> str:
+    try:
+        with open(os.path.join(OMARCHY_STATE, "theme.name")) as f:
+            return f.read().strip() or "omarchy"
+    except OSError:
+        return "omarchy"
+
+
+def bridge_wallpaper() -> None:
+    """Point caelestia's wallpaper state at the current omarchy background."""
+    background = os.path.join(OMARCHY_STATE, "background")
+    target = os.path.realpath(background)
+    if not os.path.isfile(target):
+        return
+    wall_dir = os.path.join(STATE_DIR, "wallpaper")
+    os.makedirs(wall_dir, exist_ok=True)
+    with open(os.path.join(wall_dir, "path.txt"), "w") as f:
+        f.write(target)
+
+
+def apply_discord(colours: dict[str, str]) -> None:
+    """Render caelestia's Discord theme with the bridged colours.
+
+    `caelestia scheme set` does this; this bridge writes scheme.json itself and
+    never runs that, which left every Discord client wearing whatever colours
+    the last `caelestia scheme` had. Delegated to caelestia's own renderer so
+    the template, the client list and the atomic writes stay in one place.
+    """
+    try:
+        from caelestia.utils.paths import get_config
+        from caelestia.utils.theme import apply_discord as render, gen_scss
+    except ImportError:
+        return
+
+    if not get_config().get("theme", {}).get("enableDiscord", True):
+        return
+
+    # The template is Sass; caelestia's renderer shells out to it and, being
+    # decorated with @log_exception, would swallow the failure silently.
+    if shutil.which("sass") is None:
+        print("sass not installed, skipping the Discord theme", file=sys.stderr)
+        return
+
+    render(gen_scss(colours))
+
+
+def main() -> int:
+    palette = read_palette()
+    scheme = {
+        "name": theme_name(),
+        "flavour": "omarchy",
+        "mode": palette.get("mode", "dark"),
+        "variant": "omarchy",
+        "colours": build_colours(palette),
+    }
+    os.makedirs(STATE_DIR, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=STATE_DIR, suffix=".tmp")
+    with os.fdopen(fd, "w") as f:
+        json.dump(scheme, f, indent=2)
+    os.replace(tmp, SCHEME_PATH)
+    bridge_wallpaper()
+    apply_discord(scheme["colours"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,3 @@
+#!/bin/bash
+# Retint YouTube Music Desktop to the newly set Omarchy theme.
+exec "$HOME/.local/bin/omarchy-ytm-theme"

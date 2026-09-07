@@ -1,0 +1,8 @@
+[tools]
+claude = "latest"
+codex = "latest"
+gh = "latest"
+go = "latest"
+node = "latest"
+pi = "latest"
+python = "latest"

@@ -1,0 +1,440 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+
+// The one and only Omodoro timer for the session.
+//
+// omarchy-shell builds a bar per monitor, so the bar widget and its panel are
+// instantiated once per screen. Everything a pomodoro actually *is* -- the
+// countdown, the mode, the session count, the tasks, the stats and the config
+// -- lives here instead, in the single instance the shell creates for a plugin
+// of kind "service". The per-monitor views only render it and call into it, so
+// every screen shows the same clock, and a finished session records one stat
+// and raises one notification rather than one per display.
+Item {
+  id: root
+
+  // Injected by omarchy-shell's service loader.
+  property var shell: null
+  property var manifest: null
+
+  property string currentMode: "work" // "work" | "shortBreak" | "longBreak"
+  property int completedSessions: 0
+
+  property int workTime: 1500
+  property int shortBreakTime: 300
+  property int longBreakTime: 900
+
+  property int longBreakInterval: 4
+  property bool autoStartWork: false
+  property bool autoStartBreak: true
+  property bool notificationsEnabled: true
+  property string selectedPreset: "classic"
+
+  property int timeLeft: workTime
+  readonly property bool timerRunning: timer.running
+  readonly property string label: format_bar_icon(timeLeft, timer.running)
+
+  // tasks
+  property alias taskModel: taskModel
+  property var currentTask: null
+
+  ListModel {
+    id: taskModel
+  }
+
+  function updateCurrentTask() {
+    for (var i = 0; i < taskModel.count; i++) {
+      var item = taskModel.get(i)
+      if (item && item.completed < item.estimated) {
+        root.currentTask = {
+          index: i,
+          name: item.name,
+          completed: item.completed,
+          estimated: item.estimated
+        }
+        return
+      }
+    }
+    if (taskModel.count > 0) {
+      var first = taskModel.get(0)
+      root.currentTask = {
+        index: 0,
+        name: first.name,
+        completed: first.completed,
+        estimated: first.estimated
+      }
+    } else {
+      root.currentTask = null
+    }
+  }
+
+  Component.onCompleted: root.updateCurrentTask()
+
+  // stats
+  property int totalPomodoros: 0
+  property int totalFocusMinutes: 0
+  property int todayPomodoros: 0
+  property int todayFocusMinutes: 0
+  property int streakDays: 0
+  property string lastActiveDate: ""
+
+  // path for persistent state storage
+  property string statePath: Quickshell.env("HOME") + "/.local/state/omarchy/omodoro.json"
+
+  FileView {
+    id: stateFile
+    path: root.statePath
+    watchChanges: true
+    atomicWrites: true
+    printErrors: false
+    onLoaded: root.loadState(text())
+    onLoadFailed: root.saveState()
+    onFileChanged: reload()
+  }
+
+  function todayString() {
+    return Qt.formatDate(new Date(), "yyyy-MM-dd")
+  }
+
+  function loadState(raw) {
+    if (!raw || raw.trim() === "") return
+    try {
+        var data = JSON.parse(raw)
+        if (data.settings) {
+          if (data.settings.selectedPreset !== undefined) root.selectedPreset = data.settings.selectedPreset
+          if (data.settings.workTime !== undefined) root.workTime = data.settings.workTime
+          if (data.settings.shortBreakTime !== undefined) root.shortBreakTime = data.settings.shortBreakTime
+          if (data.settings.longBreakTime !== undefined) root.longBreakTime = data.settings.longBreakTime
+          if (data.settings.longBreakInterval !== undefined) root.longBreakInterval = data.settings.longBreakInterval
+          if (data.settings.autoStartWork !== undefined) root.autoStartWork = data.settings.autoStartWork
+          if (data.settings.autoStartBreak !== undefined) root.autoStartBreak = data.settings.autoStartBreak
+          if (data.settings.notificationsEnabled !== undefined) root.notificationsEnabled = data.settings.notificationsEnabled
+          if (!timer.running) root.timeLeft = root.getTimeForMode(root.currentMode)
+        }
+        // clearing to prevent leftover data duplicating
+        taskModel.clear()
+        if (Array.isArray(data.tasks)) {
+          for (var i = 0; i < data.tasks.length; i++) {
+            taskModel.append(data.tasks[i])
+          }
+        }
+        root.updateCurrentTask()
+      if (data.stats) {
+        root.totalPomodoros = data.stats.totalPomodoros || 0
+        root.totalFocusMinutes = data.stats.totalFocusMinutes || 0
+        root.streakDays = data.stats.streakDays || 0
+        root.lastActiveDate = data.stats.lastActiveDate || ""
+
+        var today = todayString()
+        if (root.lastActiveDate === today) {
+          root.todayPomodoros = data.stats.todayPomodoros || 0
+          root.todayFocusMinutes = data.stats.todayFocusMinutes || 0
+        } else {
+          root.todayPomodoros = 0
+          root.todayFocusMinutes = 0
+        }
+      }
+    } catch (e) {
+      console.warn("Omodoro: failed to parse state JSON", e)
+    }
+  }
+
+  function modelToArrayTransform(model) {
+    var arr = []
+    if (!model) return arr
+    for (var i = 0; i < model.count; i++) {
+      var item = model.get(i)
+      arr.push({
+        name: item.name,
+        estimated: item.estimated,
+        completed: item.completed
+      })
+    }
+    return arr
+  }
+
+  function saveState() {
+    var data = {
+      settings: {
+        selectedPreset: root.selectedPreset,
+        workTime: root.workTime,
+        shortBreakTime: root.shortBreakTime,
+        longBreakTime: root.longBreakTime,
+        longBreakInterval: root.longBreakInterval,
+        autoStartWork: root.autoStartWork,
+        autoStartBreak: root.autoStartBreak,
+        notificationsEnabled: root.notificationsEnabled
+      },
+      tasks: modelToArrayTransform(taskModel),
+      stats: {
+        totalPomodoros: root.totalPomodoros,
+        totalFocusMinutes: root.totalFocusMinutes,
+        todayPomodoros: root.todayPomodoros,
+        todayFocusMinutes: root.todayFocusMinutes,
+        streakDays: root.streakDays,
+        lastActiveDate: root.lastActiveDate
+      }
+    }
+    stateFile.setText(JSON.stringify(data, null, 2) + "\n")
+  }
+
+  function recordWorkSessionCompleted() {
+    var today = todayString()
+    var mins = Math.round((workTime - timeLeft) / 60)
+
+    totalPomodoros += 1
+    totalFocusMinutes += mins
+
+    if (lastActiveDate === today) {
+      todayPomodoros += 1
+      todayFocusMinutes += mins
+    } else {
+      var yesterday = new Date()
+      yesterday.setDate(yesterday.getDate() - 1)
+      var yStr = Qt.formatDate(yesterday, "yyyy-MM-dd")
+      if (lastActiveDate === yStr) {
+        streakDays += 1
+      } else {
+        streakDays = 1
+      }
+      todayPomodoros = 1
+      todayFocusMinutes = mins
+      lastActiveDate = today
+    }
+
+    // increment the first uncompleted task
+    for (var i = 0; i < taskModel.count; i++) {
+      if (taskModel.get(i).completed < taskModel.get(i).estimated) {
+        incrementTask(i)
+        break
+      }
+    }
+
+    saveState()
+  }
+
+  function resetStats() {
+    totalPomodoros = 0
+    totalFocusMinutes = 0
+    todayPomodoros = 0
+    todayFocusMinutes = 0
+    streakDays = 0
+    lastActiveDate = ""
+    saveState()
+  }
+
+  // helpers
+  function format_time(seconds) {
+    var m = Math.floor(seconds / 60)
+    var s = seconds % 60
+    return String(m).padStart(2, '0') + ":" + String(s).padStart(2, '0')
+  }
+
+  function format_bar_icon(seconds, isTimerRunning) {
+    if (!isTimerRunning) {
+      return "\ue001"
+    }
+    var m = Math.floor(seconds / 60)
+    var s = seconds % 60
+    if (m === 0) return String(s).padStart(2, '0')
+    return String(m)
+  }
+
+  function getLogoForMode(mode) {
+    switch (mode) {
+      case "shortBreak": return "\ue26f"
+      case "longBreak":  return "\udb84\udc4f"
+      default:           return "\uf017"
+    }
+  }
+
+  function getMessageForMode(mode) {
+    switch (mode) {
+      case "shortBreak": return "Short Break"
+      case "longBreak":  return "Long Break"
+      default:           return root.currentTask ? root.currentTask.name : "Focus!"
+    }
+  }
+
+  function getTimeForMode(mode) {
+    switch (mode) {
+      case "shortBreak": return shortBreakTime
+      case "longBreak":  return longBreakTime
+      default:           return workTime
+    }
+  }
+
+  function sendNotification(title, message) {
+    if (!notificationsEnabled) return
+    Quickshell.execDetached([
+      "notify-send",
+      "-a", "Omodoro",
+      "-i", "alarm-symbolic",
+      "-u", "normal",
+      title,
+      message
+    ])
+  }
+
+  function switchMode(newMode) {
+    currentMode = newMode
+    timeLeft = getTimeForMode(newMode)
+  }
+
+  function nextMode() {
+    var notificationTitle = ""
+    var message = ""
+    if (currentMode === "work") {
+      completedSessions += 1
+      recordWorkSessionCompleted()
+      notificationTitle = "Break time"
+      if (completedSessions % longBreakInterval === 0) {
+        switchMode("longBreak")
+        message = "Enjoy your long break!"
+        timer.running = autoStartBreak
+      } else {
+        switchMode("shortBreak")
+        message = "Take a short break"
+        timer.running = autoStartBreak
+      }
+    } else {
+      notificationTitle = "Time to work"
+      message = "Another pomodoro!"
+      switchMode("work")
+      timer.running = autoStartWork
+    }
+    sendNotification(notificationTitle, message)
+  }
+
+  function applyPreset(preset) {
+    selectedPreset = preset
+    switch (preset) {
+      case "classic":
+        workTime = 1500; shortBreakTime = 300; longBreakTime = 900; break
+      case "long":
+        workTime = 3000; shortBreakTime = 600; longBreakTime = 1800; break
+      case "short":
+        workTime = 900; shortBreakTime = 180; longBreakTime = 600; break
+      default: break
+    }
+    if (!timer.running) timeLeft = getTimeForMode(currentMode)
+    saveState()
+  }
+
+  function addTask(name, estimated) {
+    var trimmed = (name || "").trim()
+    if (trimmed === "") return
+    taskModel.append({
+      name: trimmed,
+      estimated: estimated || 1,
+      completed: 0
+    })
+    root.updateCurrentTask()
+    saveState()
+  }
+
+  function removeTask(index) {
+    if (index >= 0 && index < taskModel.count) {
+      taskModel.remove(index)
+      root.updateCurrentTask()
+      saveState()
+    }
+  }
+
+  function incrementTask(index) {
+    if (index >= 0 && index < taskModel.count) {
+      var item = taskModel.get(index)
+      if (item.completed < item.estimated) {
+        taskModel.setProperty(index, "completed", item.completed + 1)
+        root.updateCurrentTask()
+        saveState()
+      }
+    }
+  }
+
+  function moveTask(from, to) {
+    if (from === to) return
+    if (from < 0 || from >= taskModel.count) return
+    if (to < 0 || to >= taskModel.count) return
+    taskModel.move(from, to, 1)
+    root.updateCurrentTask()
+    saveState()
+  }
+
+  // ------------------------------------------------------- session controls
+  //
+  // Every mutation a view can trigger goes through one of these, so the panel
+  // on any monitor drives the same timer rather than a local copy of it.
+
+  function setRunning(value) {
+    timer.running = value === true
+  }
+
+  function toggleRunning() {
+    timer.running = !timer.running
+  }
+
+  function resetSession() {
+    timeLeft = getTimeForMode(currentMode)
+  }
+
+  function addMinutes(minutes) {
+    timeLeft = Math.max(0, timeLeft + minutes * 60)
+  }
+
+  // ------------------------------------------------------ settings mutators
+
+  function setWorkTime(seconds) {
+    workTime = seconds
+    if (!timer.running && currentMode === "work") timeLeft = workTime
+    saveState()
+  }
+
+  function setShortBreakTime(seconds) {
+    shortBreakTime = seconds
+    if (!timer.running && currentMode === "shortBreak") timeLeft = shortBreakTime
+    saveState()
+  }
+
+  function setLongBreakTime(seconds) {
+    longBreakTime = seconds
+    if (!timer.running && currentMode === "longBreak") timeLeft = longBreakTime
+    saveState()
+  }
+
+  function setLongBreakInterval(sessions) {
+    longBreakInterval = sessions
+    saveState()
+  }
+
+  function setAutoStartWork(value) {
+    autoStartWork = value === true
+    saveState()
+  }
+
+  function setAutoStartBreak(value) {
+    autoStartBreak = value === true
+    saveState()
+  }
+
+  function setNotificationsEnabled(value) {
+    notificationsEnabled = value === true
+    saveState()
+  }
+
+  Timer {
+    id: timer
+    interval: 1000
+    running: false
+    repeat: true
+    onTriggered: {
+      if (root.timeLeft > 0) {
+        root.timeLeft -= 1
+      } else {
+        running = false
+        root.nextMode()
+      }
+    }
+  }
+}

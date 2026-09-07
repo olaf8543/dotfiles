@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+KEY_FILE="${LINEAR_KEY_FILE:-$HOME/.config/linear-api/key}"
+API_KEY="${LINEAR_API_KEY:-}"
+if [[ -z "$API_KEY" && -f "$KEY_FILE" ]]; then
+  API_KEY="$(<"$KEY_FILE")"
+fi
+if [[ -z "$API_KEY" ]]; then
+  echo "Linear API key not found. Set LINEAR_API_KEY or create $KEY_FILE" >&2
+  exit 1
+fi
+
+api() {
+  local payload="$1"
+  curl -fsS https://api.linear.app/graphql \
+    -H "Authorization: $API_KEY" \
+    -H 'Content-Type: application/json' \
+    --data-binary "$payload"
+}
+
+json_escape() { jq -Rn --arg s "$1" '$s'; }
+
+cmd="${1:-help}"
+case "$cmd" in
+  graphql)
+    if [[ $# -lt 2 ]]; then echo "usage: linear graphql '<query>' [variables-json]" >&2; exit 2; fi
+    query="$2"
+    if [[ $# -ge 3 ]]; then
+      vars="$3"
+    else
+      vars='{}'
+    fi
+    jq -n --arg q "$query" --argjson v "$vars" '{query:$q, variables:$v}' | api @- | jq .
+    ;;
+  viewer)
+    jq -n --arg q 'query { viewer { id name email } organization { id name urlKey } }' '{query:$q}' | api @- | jq .
+    ;;
+  teams)
+    jq -n --arg q 'query { teams(first: 100) { nodes { id key name } } }' '{query:$q}' | api @- | jq -r '.data.teams.nodes[] | [.key, .name, .id] | @tsv'
+    ;;
+  projects)
+    teamKey="${2:-}"
+    if [[ -n "$teamKey" ]]; then
+      jq -n --arg q 'query($teamKey:String!) { teams(filter:{key:{eq:$teamKey}}, first:1) { nodes { projects(first:100) { nodes { id name state teams { nodes { key } } } } } } }' --arg teamKey "$teamKey" '{query:$q, variables:{teamKey:$teamKey}}' | api @- | jq -r '.data.teams.nodes[0].projects.nodes[] | [.name, .state, .id] | @tsv'
+    else
+      jq -n --arg q 'query { projects(first:100) { nodes { id name state teams { nodes { key } } } } }' '{query:$q}' | api @- | jq -r '.data.projects.nodes[] | [.name, .state, (.teams.nodes|map(.key)|join(",")), .id] | @tsv'
+    fi
+    ;;
+  issues)
+    teamKey="${2:-}"
+    if [[ -n "$teamKey" ]]; then
+      jq -n --arg q 'query($teamKey:String!) { issues(filter:{team:{key:{eq:$teamKey}}}, first:50, orderBy:updatedAt) { nodes { identifier title state { name } assignee { name } url } } }' --arg teamKey "$teamKey" '{query:$q, variables:{teamKey:$teamKey}}' | api @- | jq -r '.data.issues.nodes[] | [.identifier, .state.name, (.assignee.name // ""), .title, .url] | @tsv'
+    else
+      jq -n --arg q 'query { issues(first:50, orderBy:updatedAt) { nodes { identifier title state { name } assignee { name } url } } }' '{query:$q}' | api @- | jq -r '.data.issues.nodes[] | [.identifier, .state.name, (.assignee.name // ""), .title, .url] | @tsv'
+    fi
+    ;;
+  create-issue)
+    if [[ $# -lt 3 ]]; then echo "usage: linear create-issue TEAMKEY TITLE [DESCRIPTION] [PROJECT_ID]" >&2; exit 2; fi
+    teamKey="$2"; title="$3"; description="${4:-}"; projectId="${5:-}"
+    jq -n \
+      --arg q 'mutation($teamKey:String!, $title:String!, $description:String, $projectId:String) { issueCreate(input:{teamKey:$teamKey,title:$title,description:$description,projectId:$projectId}) { success issue { identifier title url } } }' \
+      --arg teamKey "$teamKey" --arg title "$title" --arg description "$description" --arg projectId "$projectId" \
+      '{query:$q, variables:{teamKey:$teamKey,title:$title,description:$description,projectId:(if $projectId == "" then null else $projectId end)}}' | api @- | jq .
+    ;;
+  *)
+    cat <<'USAGE'
+linear helper
+usage:
+  linear viewer
+  linear teams
+  linear projects [TEAMKEY]
+  linear issues [TEAMKEY]
+  linear create-issue TEAMKEY TITLE [DESCRIPTION] [PROJECT_ID]
+  linear graphql '<query>' [variables-json]
+USAGE
+    ;;
+esac

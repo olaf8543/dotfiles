@@ -1,0 +1,12 @@
+#!/bin/bash
+
+# Instructions:
+#
+# - Put this file in your ~/.local/bin/ directory (~/.local/bin/claude-yolo).
+# - Ask claude to add ~/.local/bin/ to your `PATH`.
+# - `chmod +x ~/.local/bin/claude-yolo` to make it executable.
+# - You might need to restart your terminal or bash to get `claude-yolo` in
+#   the `PATH`.
+# - Run `claude-yolo`.
+
+exec claude --permission-mode bypassPermissions "$@"

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Name=Pybpm
+Comment=Tap-tempo TUI: measure a song's BPM with the space bar
+Exec=xdg-terminal-exec --app-id=TUI.float -e /home/oh/.local/bin/uv run --directory /home/oh/scripts/pybpm pybpm
+Terminal=false
+Type=Application
+Icon=pybpm
+StartupNotify=true
+Categories=AudioVideo;Audio;

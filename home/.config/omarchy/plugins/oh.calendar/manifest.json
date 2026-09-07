@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "oh.calendar",
+  "name": "Calendar overlay",
+  "version": "1.0.0",
+  "author": "oh",
+  "license": "MIT",
+  "description": "A summoned month calendar with the day's agenda, driven by keyboard or mouse",
+  "kinds": [
+    "overlay"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "overlay": "Calendar.qml"
+  }
+}

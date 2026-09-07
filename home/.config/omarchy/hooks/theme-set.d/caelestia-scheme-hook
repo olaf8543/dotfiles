@@ -1,0 +1,3 @@
+#!/bin/bash
+# Retint caelestia-shell to the newly set Omarchy theme.
+exec "$HOME/.local/bin/omarchy-caelestia-scheme"

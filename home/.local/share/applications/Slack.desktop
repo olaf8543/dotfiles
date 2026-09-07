@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Name=Slack
+Comment=Slack
+Exec=omarchy-launch-webapp https://app.slack.com/client/TTPUS0596/CTDQD9S2V
+Terminal=false
+Type=Application
+Icon=slack
+StartupNotify=true

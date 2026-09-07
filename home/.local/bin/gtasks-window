@@ -1,0 +1,19 @@
+#!/bin/bash
+# Open the Google Tasks TUI in a terminal window, or focus the one already
+# open. The single place the window's app-id and command are defined: both
+# the autostart entry and tasks.desktop call this, so the Hyprland rule in
+# ~/.config/hypr/window-rules.lua only ever has one identity to match.
+
+set -euo pipefail
+
+APP_ID="org.gtasks.tasks"
+UV="$HOME/.local/bin/uv"
+PROJECT="$HOME/Projects/tasks"
+
+if [[ ! -x $UV ]]; then
+    printf '\033[31mgtasks-window: %s is not executable\033[0m\n' "$UV" >&2
+    exit 1
+fi
+
+exec omarchy-launch-or-focus "$APP_ID" \
+    "xdg-terminal-exec --app-id=$APP_ID --title=Tasks -e $UV run --directory $PROJECT gtasks"

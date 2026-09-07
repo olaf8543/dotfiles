@@ -1,0 +1,298 @@
+#!/bin/bash
+
+# dots -- keep this machine's desktop configuration in a repo, and put it back
+# on a fresh Omarchy install.
+#
+# Run from the repo root:
+#
+#   ./dots pull       copy live files -> repo, refresh package and system lists
+#   ./dots status     show what differs between live and repo
+#   ./dots install    copy repo -> live, install packages, build, wire omarchy
+#   ./dots doctor     check the invariants this setup depends on
+#
+# `--dry-run` works on every subcommand that writes anything.
+
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${HERE}/lib/common.sh"
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: ./dots <command> [--dry-run] [path...]
+
+Commands:
+  pull [path...]     Mirror live files into the repo. With no arguments, every
+                     path in manifest.txt, plus the package and system lists.
+  status             Report which tracked paths differ from the repo.
+  diff <path>        Show the file-level differences for one tracked path.
+  install [step...]  Run install.d steps in order. With no arguments, all of
+                     them. A step argument may be a number ("30") or a name.
+  doctor             Check the invariants: quickshell version, shell running,
+                     hooks executable, builds present, group membership.
+  help               This message.
+
+Options:
+  --dry-run          Print what would change, change nothing.
+USAGE
+}
+
+# --- pull ---------------------------------------------------------------------
+
+# Mirror one tracked path from $HOME into the repo.
+#
+# A linked path needs no mirroring: ~/<rel> IS home/<rel>, so an edit is already
+# in the repo. It is still pulled while the link does not exist yet -- on this
+# machine before the first install, or on a new machine whose live file is real
+# and worth capturing before a symlink replaces it.
+pull_path() {
+  local rel="$1"
+  local src="${HOME}/${rel}"
+  local dst="${DOTS_HOME}/${rel}"
+
+  if [[ ! -e "${src}" ]]; then
+    log_skip "${rel} ${C_DIM}(not on this machine)${C_OFF}"
+    return 0
+  fi
+
+  if is_linked "${rel}"; then
+    log_skip "${rel} ${C_DIM}(linked -- already in the repo)${C_OFF}"
+    return 0
+  fi
+
+  run mkdir -p "$(dirname "${dst}")"
+
+  if [[ -d "${src}" ]]; then
+    run rsync $(rsync_flags) "${src}/" "${dst}/"
+  else
+    run rsync $(rsync_flags) "${src}" "${dst}"
+  fi
+
+  log_ok "${rel}"
+}
+
+# Warn about anything large enough that it probably belongs to a package
+# manager rather than to this repo. Known-good exceptions live in
+# allow-large.txt; a warning nobody can act on is noise.
+warn_about_large_files() {
+  local allow="${DOTS_ROOT}/allow-large.txt"
+  local big
+  big="$(find "${DOTS_HOME}" -type f -size +4M -printf '%s\t%P\n' 2>/dev/null | sort -rn)"
+
+  if [[ -f "${allow}" ]]; then
+    big="$(echo "${big}" | grep -vFf <(grep -vE '^[[:space:]]*(#|$)' "${allow}" | sed 's|^home/||'))"
+  fi
+
+  if [[ -z "${big}" ]]; then
+    return 0
+  fi
+
+  log_warn "large files are now in the repo; exclude them, or list them in allow-large.txt:"
+  echo "${big}" | numfmt --field=1 --to=iec | sed 's|\t|  home/|' >&2
+}
+
+cmd_pull() {
+  local targets=("$@")
+
+  log_step "Pulling tracked paths into the repo"
+
+  if [[ ${#targets[@]} -eq 0 ]]; then
+    local rel
+    for rel in $(manifest_paths); do
+      pull_path "${rel}"
+    done
+
+    source "${HERE}/lib/capture-packages.sh"
+    capture_packages
+
+    source "${HERE}/lib/capture-system.sh"
+    capture_system
+  else
+    local rel
+    for rel in "${targets[@]}"; do
+      pull_path "${rel}"
+    done
+  fi
+
+  warn_about_large_files
+
+  log_step "Done"
+  log_info "review with: git -C ${DOTS_ROOT} status"
+}
+
+# --- status / diff --------------------------------------------------------------
+
+# rsync's itemized dry run, one path. Prints nothing when the two sides match.
+itemize_path() {
+  local rel="$1"
+  local src="${HOME}/${rel}"
+  local dst="${DOTS_HOME}/${rel}"
+
+  if [[ ! -e "${src}" ]]; then
+    return 0
+  fi
+
+  if [[ "$(manifest_mode "${rel}")" == "link" ]]; then
+    if is_linked "${rel}"; then
+      return 0
+    fi
+    echo "not linked yet: ${rel}"
+    return 0
+  fi
+
+  if [[ ! -e "${dst}" ]]; then
+    echo "untracked ${rel}"
+    return 0
+  fi
+
+  if [[ -d "${src}" ]]; then
+    rsync $(rsync_flags) --dry-run --itemize-changes "${src}/" "${dst}/"
+  else
+    rsync $(rsync_flags) --dry-run --itemize-changes "${src}" "${dst}"
+  fi
+}
+
+cmd_status() {
+  local dirty=0
+  local rel
+
+  log_step "Comparing live files against the repo"
+
+  for rel in $(manifest_paths); do
+    local changes
+    changes="$(itemize_path "${rel}")"
+
+    if [[ -z "${changes}" ]]; then
+      continue
+    fi
+
+    dirty=1
+    local count
+    count="$(echo "${changes}" | wc -l)"
+    echo "  ${C_YELLOW}${count}${C_OFF} ${rel}" >&2
+  done
+
+  if [[ ${dirty} -eq 0 ]]; then
+    log_ok "every tracked path matches the repo"
+    return 0
+  fi
+
+  log_info "see one of them with: ./dots diff <path>"
+  log_info "capture the copied ones with: ./dots pull"
+  log_info "put the links in place with:  ./dots install 30"
+}
+
+cmd_diff() {
+  if [[ $# -ne 1 ]]; then
+    die "diff takes exactly one tracked path"
+  fi
+
+  itemize_path "$1"
+}
+
+# --- install -----------------------------------------------------------------
+
+cmd_install() {
+  local wanted=("$@")
+  local step
+
+  log_step "Installing onto this machine"
+  log_info "backups of anything overwritten go to ${DOTS_BACKUP_ROOT}"
+
+  for step in "${HERE}"/install.d/*.sh; do
+    local name
+    name="$(basename "${step}" .sh)"
+
+    if [[ ${#wanted[@]} -gt 0 ]]; then
+      if ! step_was_requested "${name}" "${wanted[@]}"; then
+        continue
+      fi
+    fi
+
+    log_step "${name}"
+    DOTS_DRY_RUN="${DOTS_DRY_RUN}" bash "${step}"
+  done
+
+  log_step "Done"
+  log_info "manual steps that remain: ${DOTS_ROOT}/docs/MANUAL.md"
+}
+
+# True when the step name matches one of the user's arguments, either whole or
+# by its numeric prefix.
+step_was_requested() {
+  local name="$1"
+  shift
+  local number="${name%%-*}"
+  local want
+
+  for want in "$@"; do
+    if [[ "${want}" == "${name}" ]]; then
+      return 0
+    fi
+    if [[ "${want}" == "${number}" ]]; then
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+# --- doctor -------------------------------------------------------------------
+
+cmd_doctor() {
+  source "${HERE}/lib/doctor.sh"
+  run_doctor
+}
+
+# --- entrypoint ---------------------------------------------------------------
+
+main() {
+  local command=""
+  local args=()
+  local arg
+
+  for arg in "$@"; do
+    if [[ "${arg}" == "--dry-run" ]]; then
+      DOTS_DRY_RUN=1
+      export DOTS_DRY_RUN
+      continue
+    fi
+    if [[ -z "${command}" ]]; then
+      command="${arg}"
+      continue
+    fi
+    args+=("${arg}")
+  done
+
+  if [[ "${DOTS_DRY_RUN}" == "1" ]]; then
+    log_info "${C_YELLOW}dry run${C_OFF} -- nothing will be written"
+  fi
+
+  case "${command}" in
+    pull)
+      cmd_pull "${args[@]+"${args[@]}"}"
+      ;;
+    status)
+      cmd_status
+      ;;
+    diff)
+      cmd_diff "${args[@]+"${args[@]}"}"
+      ;;
+    install)
+      cmd_install "${args[@]+"${args[@]}"}"
+      ;;
+    doctor)
+      cmd_doctor
+      ;;
+    help | --help | -h | "")
+      usage
+      ;;
+    *)
+      echo "${C_RED}error:${C_OFF} unknown command '${command}'" >&2
+      usage
+      exit 1
+      ;;
+  esac
+}
+
+main "$@"

@@ -1,0 +1,11 @@
+android-messages-desktop-bin
+bpm-tools
+caelestia-shell
+clipse
+google-cloud-cli
+kanata
+nordzy-hyprcursors
+rose-pine-hyprcursor
+vesktop
+ytmdesktop
+zen-browser-bin
