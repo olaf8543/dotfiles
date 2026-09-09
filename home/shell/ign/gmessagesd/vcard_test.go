@@ -35,7 +35,7 @@ func foldedPhoto(data []byte) string {
 	return folded.String()
 }
 
-func TestNumberPhotoKeyIgnoresFormatting(t *testing.T) {
+func TestNumberKeyIgnoresFormatting(t *testing.T) {
 	cases := map[string]string{
 		"+1 (412) 555-0188": "tel:4125550188",
 		"4125550188":        "tel:4125550188",
@@ -45,8 +45,8 @@ func TestNumberPhotoKeyIgnoresFormatting(t *testing.T) {
 		"":                  "",
 	}
 	for given, want := range cases {
-		if got := numberPhotoKey(given); got != want {
-			t.Errorf("numberPhotoKey(%q): got %q, want %q", given, got, want)
+		if got := numberKey(given); got != want {
+			t.Errorf("numberKey(%q): got %q, want %q", given, got, want)
 		}
 	}
 }

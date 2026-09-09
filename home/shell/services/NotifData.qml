@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 
+import "../utils/NotificationLogic.js" as NotificationLogic
 import QtQuick
 import Quickshell
 import Quickshell.Services.Notifications
@@ -39,6 +40,10 @@ QtObject {
 
     property string image
     property var hints // Hints are not persisted across restarts
+    // Omarchy's `omarchy-exec-argv` hint: the command a click runs, e.g.
+    // ["tensaku-edit", "/path/screenshot.png"]. Unlike a libnotify action it
+    // survives persistence, so a restored notification stays clickable.
+    property var execArgv: []
     property real expireTimeout: GlobalConfig.notifs.defaultExpireTimeout
     property int urgency: NotificationUrgency.Normal
     property bool resident
@@ -174,9 +179,29 @@ QtObject {
 
         function onHintsChanged(): void {
             notif.hints = notif.notification.hints;
+            notif.execArgv = NotificationLogic.validatedExecArgv(notif.hints["omarchy-exec-argv"]);
         }
 
         target: notif.notification
+    }
+
+    // Detached, so the command outlives the shell that started it. Returns
+    // false when this notification carries nothing to invoke, so a caller can
+    // tell a click that did something from one that did not.
+    function invokeDefault(): bool {
+        if (execArgv.length > 0) {
+            Quickshell.execDetached(NotificationLogic.executionCommand(execArgv));
+            popup = false;
+            return true;
+        }
+
+        const action = NotificationLogic.defaultAction(actions);
+        if (!action)
+            return false;
+
+        action.invoke();
+        popup = false;
+        return true;
     }
 
     function updateTimeStr(): void {
@@ -228,8 +253,11 @@ QtObject {
     }
 
     Component.onCompleted: {
-        if (!notification)
+        if (!notification) {
+            // Persisted state is as untrusted as the hint it came from.
+            execArgv = NotificationLogic.validatedExecArgv(execArgv);
             return;
+        }
 
         notificationId = notification.id;
         summary = notification.summary;
@@ -240,6 +268,7 @@ QtObject {
         maybeTriggerDummyImageLoader();
         expireTimeout = notification.expireTimeout;
         hints = notification.hints;
+        execArgv = NotificationLogic.validatedExecArgv(hints["omarchy-exec-argv"]);
         urgency = notification.urgency;
         resident = notification.resident;
         hasActionIcons = notification.hasActionIcons;

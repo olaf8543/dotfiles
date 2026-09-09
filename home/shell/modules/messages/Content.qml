@@ -507,6 +507,20 @@ Item {
         }
 
         Loader {
+            id: typing
+
+            // Outside the thread view rather than at the end of it. See
+            // TypingIndicator.qml for why that is not merely a layout choice.
+            Layout.fillWidth: true
+            active: root.threadOpen && Messages.isTyping(Messages.currentConversation)
+            visible: active
+
+            sourceComponent: TypingIndicator {
+                who: Messages.typingWho(Messages.currentConversation)
+            }
+        }
+
+        Loader {
             id: picker
 
             Layout.fillWidth: true

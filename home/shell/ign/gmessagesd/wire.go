@@ -76,9 +76,9 @@ type Account struct {
 
 // Event is an unsolicited push.
 //
-// Kinds: "status", "conversation", "message", and "reload" -- which asks the
-// panel to re-read an account's thread list, for a change too large to push
-// thread by thread.
+// Kinds: "status", "conversation", "message", "typing", and "reload" -- which
+// asks the panel to re-read an account's thread list, for a change too large
+// to push thread by thread.
 type Event struct {
 	Event string `json:"event"`
 	// Account is the network the event is about, for the kinds that do not
@@ -87,6 +87,30 @@ type Event struct {
 	Status       *Status       `json:"status,omitempty"`
 	Conversation *Conversation `json:"conversation,omitempty"`
 	Message      *Message      `json:"message,omitempty"`
+	Typing       *Typing       `json:"typing,omitempty"`
+}
+
+// Typing is one person starting or stopping typing in a thread.
+//
+// Never stored: it says what somebody is doing this moment, and a notice read
+// back out of the database after a restart would be a lie.
+type Typing struct {
+	// Account is the network this is on. Example: "google".
+	Account        string `json:"account"`
+	ConversationID string `json:"conversationId"`
+	// Participant is who is typing, by the id the thread names them with, or
+	// their bare number for somebody the thread does not list. It is the key
+	// the panel holds one typist under, so two people typing at once in a
+	// group do not overwrite each other.
+	Participant string `json:"participant"`
+	// Sender is their name, "" for a number the thread does not name. A
+	// one-to-one thread has only one person it could be, so the panel says so
+	// without a name either way.
+	Sender string `json:"sender,omitempty"`
+	// Active is false for Google's STOPPED_TYPING, which arrives when the
+	// phone bothers to send it. The panel expires a start on its own, because
+	// most stops never arrive at all.
+	Active bool `json:"typing"`
 }
 
 // Status is one account's health, not the phone's. It names its own account so
@@ -239,6 +263,81 @@ func conversationDisplayName(conv *gmproto.Conversation) string {
 		return conv.GetConversationID()
 	}
 	return strings.Join(names, ", ")
+}
+
+// typingFrom is the wire form of a typing notice. `conv` is the cached thread
+// it is in, which is what turns Google's bare number into a participant and a
+// name, and `self` is the participant ids this account sends as.
+//
+// Answers nil for a notice there is nothing to say about:
+//
+//   - One about a thread the daemon is not holding. Telling this account's own
+//     typing from anyone else's needs the thread's record of who is who, and
+//     without it the notice could announce the user typing on their own phone.
+//     The cost is an indicator a few seconds late: the long poll starts before
+//     the thread list is seeded, and a stored thread the panel is showing is
+//     not in that cache either, so a notice can arrive with no thread to read.
+//     The phone repeats a start every few seconds, and the next one lands once
+//     the thread is there.
+//   - One this account sent, which the phone reports back when the SIM is a
+//     participant of the thread. Google's own flag answers that when it is
+//     set, and the SIM participants answer it when it is not, which is the
+//     same pair isOutgoing trusts for a message.
+//   - One that identifies nobody, having neither a participant nor a number.
+//     Two of those in one group would collapse onto the same key and show one
+//     person typing where there are two.
+func typingFrom(conv *gmproto.Conversation, evt *gmproto.TypingData, self selfParticipants) *Typing {
+	if conv == nil || evt.GetConversationID() == "" {
+		return nil
+	}
+	participant := participantByNumber(conv, evt.GetUser().GetNumber())
+	if participant.GetIsMe() || self.has(participant.GetID().GetParticipantID()) {
+		return nil
+	}
+	// The id the thread names them with, or their number for somebody the
+	// thread does not list.
+	key := participant.GetID().GetParticipantID()
+	if key == "" {
+		key = evt.GetUser().GetNumber()
+	}
+	if key == "" {
+		return nil
+	}
+	return &Typing{
+		Account:        accountGoogle,
+		ConversationID: evt.GetConversationID(),
+		Participant:    key,
+		Sender:         participantDisplayName(participant),
+		Active:         evt.GetType() == gmproto.TypingTypes_STARTED_TYPING,
+	}
+}
+
+// participantByNumber is the thread's record of the person on a number, or nil
+// for a number it does not list. Matched on the last digits rather than
+// outright, because a typing notice carries the number in whatever form the
+// phone holds it and the participant record can carry another.
+//
+// A record Google marks invisible answers only when no visible one matches: a
+// thread can list the same number twice, and the visible record is the one
+// carrying the name. Among several of a kind the first visible one wins and the
+// last invisible one does, both arbitrarily, because nothing distinguishes them
+// and a thread that lists one number three times is already telling us little.
+func participantByNumber(conv *gmproto.Conversation, number string) *gmproto.Participant {
+	key := numberKey(number)
+	if key == "" {
+		return nil
+	}
+	var invisible *gmproto.Participant
+	for _, participant := range conv.GetParticipants() {
+		if numberKey(participant.GetID().GetNumber()) != key {
+			continue
+		}
+		if participant.GetIsVisible() {
+			return participant
+		}
+		invisible = participant
+	}
+	return invisible
 }
 
 func participantDisplayName(participant *gmproto.Participant) string {

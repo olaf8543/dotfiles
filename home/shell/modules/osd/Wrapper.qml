@@ -15,9 +15,18 @@ Item {
 
     property bool hovered
     readonly property Brightness.Monitor monitor: Brightness.getMonitorForScreen(root.screen)
-    readonly property bool shouldBeActive: screenState.osd && Config.osd.enabled && !(screenState.utilities && Config.utilities.enabled)
+    // The equaliser is opened deliberately by its keybind, so it shows even
+    // where the OSD itself is switched off.
+    readonly property bool shouldBeActive: screenState.osd && (Config.osd.enabled || screenState.osdEqualiser) && !(screenState.utilities && Config.utilities.enabled)
     property real offsetScale: shouldBeActive ? 0 : 1
     property real sidebarOffset: sidebarOrSessionVisible ? 12 : 0
+
+    // Which face the panel shows. Latched rather than read straight off the
+    // screen state: closing sets osd and osdEqualiser false in the same
+    // instant, and reading the state directly would swap the sliders back to
+    // volume and brightness while the panel is still sliding out. The swap
+    // happens once the panel is off screen instead, where nothing can see it.
+    property bool equaliserFace
 
     property real volume
     property bool muted
@@ -25,7 +34,10 @@ Item {
     property bool sourceMuted
     property real brightness
 
+    // Called for a volume or brightness change, which wants the sliders it
+    // belongs to rather than whatever the panel was last showing.
     function show(): void {
+        screenState.osdEqualiser = false;
         screenState.osd = true;
         timer.restart();
     }
@@ -46,6 +58,17 @@ Item {
 
     Behavior on offsetScale {
         Anim {}
+    }
+
+    Binding {
+        // RestoreNone is the whole point: the default restore mode puts the
+        // property back to what it was before the binding applied, which is
+        // exactly the mid-exit swap this latch exists to prevent.
+        target: root
+        property: "equaliserFace"
+        value: root.screenState.osdEqualiser
+        when: root.shouldBeActive || !root.visible
+        restoreMode: Binding.RestoreNone
     }
 
     Connections {
@@ -86,7 +109,10 @@ Item {
 
         interval: root.Config.osd.hideDelay
         onTriggered: {
-            if (!root.hovered)
+            // The equaliser stays until it is dismissed. It is opened to be
+            // typed at, and a panel that disappears mid-adjustment is worse
+            // than one the user has to close.
+            if (!root.hovered && !root.screenState.osdEqualiser)
                 root.screenState.osd = false;
         }
     }
@@ -103,6 +129,7 @@ Item {
         sourceComponent: Content {
             monitor: root.monitor
             screenState: root.screenState
+            equaliser: root.equaliserFace
             volume: root.volume
             muted: root.muted
             sourceVolume: root.sourceVolume

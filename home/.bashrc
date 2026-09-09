@@ -21,3 +21,7 @@ source "$OMARCHY_PATH/default/bash/rc"
 omarchy_fzf_opts="$HOME/.local/state/omarchy/current/theme/fzf.opts"
 [[ -f $omarchy_fzf_opts ]] && export FZF_DEFAULT_OPTS_FILE="$omarchy_fzf_opts"
 unset omarchy_fzf_opts
+
+
+# Added by Antigravity CLI installer
+export PATH="/home/oh/.local/bin:$PATH"

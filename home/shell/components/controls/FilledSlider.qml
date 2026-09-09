@@ -9,6 +9,12 @@ Slider {
     id: root
 
     required property string icon
+
+    // What the handle reads while it is being moved. Defaults to the value as
+    // a percentage, which is what a volume or brightness slider wants; a
+    // slider measured in something else overrides it.
+    property string valueText: Math.round(root.value * 100)
+
     property real oldValue
     property bool initialized
 
@@ -69,7 +75,7 @@ Slider {
 
                 anchors.centerIn: parent
                 anchors.verticalCenterOffset: 1
-                text: moving ? Math.round(root.value * 100) : root.icon
+                text: moving ? root.valueText : root.icon
                 color: Colours.palette.m3inverseOnSurface
                 font: moving ? Tokens.font.body.small : Tokens.font.icon.medium
 

@@ -322,3 +322,233 @@ list should read `... encrypt resume filesystems ...`), and check
 `resume_offset` still matches
 `sudo btrfs inspect-internal map-swapfile -r /swap/swapfile` against the value
 in `/proc/cmdline` (currently 1904528).
+
+## Displays page in the nexus (2026-09-07)
+
+The settings window has a **Displays** page, listed under Audio in the
+connectivity group. It is the `better.displays` omarchy plugin's panel rebuilt
+as a settings page, with no dependency on that plugin: removing it leaves this
+page working.
+
+- `services/Displays.qml` -- reads monitors off Hyprland's IPC payload, applies
+  changes and saves them. `modules/nexus/pages/DisplaysPage.qml` is the page.
+- Per monitor: resolution, refresh rate, scale, orientation, and (with more than
+  one monitor) position relative to a named neighbour. Resolution and rate are
+  separate menus because the caelestia menu does not scroll and a combined mode
+  list overflows it.
+- Scale presets and the 1/120-step scale cleaning are omarchy's own, ported from
+  `omarchy-hyprland-monitor-scaling`. Changes apply through the same
+  `hl.monitor` descriptor that command eval's.
+- Saved rules go in a delimited block appended to `~/.config/hypr/monitors.lua`:
+
+  ```lua
+  -- BEGIN caelestia displays (managed by the shell)
+  hl.monitor({ output = "desc:Lenovo Group Limited 0x41B5", mode = "1920x1200@60.002", position = "0x0", scale = 1.25, transform = 0 })
+  -- END caelestia displays
+  ```
+
+  Nothing above the block is ever rewritten, and Hyprland lets the last matching
+  rule win, so the block overrides the rules above it. **Forget saved displays**
+  on the page deletes the block and reloads, handing the layout back to the
+  hand-written rules. Outputs are matched by `desc:` where the description is
+  unique, per that file's own note about connector numbers moving on replug.
+
+- **Arrangement canvas** (top of the page, shown with more than one monitor):
+  the monitors as rectangles, to scale and where Hyprland has them. Drag one to
+  move it; it snaps flush to a neighbour's edge and lines up with it, and a drop
+  that would overlap another monitor is refused.
+  - Dragging **only edits the config**. It rewrites the `position` field of the
+    `hl.monitor` rule that matches that monitor -- the rule you wrote, in place,
+    so `mode = "preferred"` and `scale = omarchy_monitor_scale` survive
+    untouched -- and sends the compositor nothing. `misc:disable_autoreload` is
+    off, so Hyprland picks the file up and applies it itself.
+  - A monitor with no rule of its own (the catch-all `output = ""` is not one:
+    it stands for every other monitor too) gets its position from the managed
+    block instead.
+  - The canvas shows where you dropped a monitor for two seconds, then goes back
+    to reporting the live layout. If the tile springs back, Hyprland did not
+    take the move.
+  - This replaced the "Position: left of / right of" dropdown that first shipped
+    on the page. Two controls writing positions by different routes could
+    disagree; the canvas is the one that shows the arrangement.
+- Not carried over from the plugin: per-terminal font sizes (not monitor
+  configuration -- `omarchy display terminal` still does that), and the
+  `GDK_SCALE` line omarchy's scaling command keeps in step, which is a global
+  and cannot follow a per-monitor scale.
+- The `better.displays` bar widget is still enabled in
+  `~/.config/omarchy/shell.json`. Nothing breaks by leaving it; drop it from the
+  `right` list if the page has replaced it.
+
+## Omarchy-backed settings pages (2026-09-07)
+
+The nexus settings window now drives omarchy where omarchy owns the answer, and
+carries the added panels' own settings. Six pages changed.
+
+- **Wallpaper & style** reports the omarchy background and theme rather than
+  caelestia's. `services/OmarchyTheme.qml` is the new service behind all of it:
+  it watches `~/.local/state/omarchy/current/theme.name`, resolves the
+  `background` symlink with `readlink`, lists themes from
+  `~/.config/omarchy/themes` and `$OMARCHY_PATH/themes` (a user copy winning, as
+  `omarchy-theme-dir` does), and sets things with `omarchy-theme-set`,
+  `omarchy-theme-bg-set`, `omarchy-theme-bg-next` and `omarchy-theme-refresh`.
+  Nothing calls `caelestia wallpaper` or `caelestia scheme` any more.
+  - The dead "Display wallpaper" and "Dark theme" switches are gone. This shell
+    does not draw the background and the theme decides the mode, so both were
+    controls that looked live and did nothing. Transparency stayed: that one is
+    caelestia's.
+- **Wallpapers** shows the active theme's backgrounds (its own plus
+  `~/.config/omarchy/backgrounds/<theme>`, the two directories
+  `omarchy-theme-bg-next` cycles), then a tile per other theme. Opening a tile
+  lists that theme's backgrounds, and picking one runs `omarchy-theme-set`
+  followed by `omarchy-theme-bg-set` -- the palette and the picture come from
+  the same theme rather than disagreeing. "Browse" still takes any image; "Next"
+  cycles.
+- **Colours** was a placeholder and is now the theme picker: the active theme's
+  preview, its mode and background, a reapply button for a theme edited on disk,
+  and a tile per theme. There is deliberately no light/dark toggle.
+- **Updates** was a placeholder. `services/OmarchyUpdates.qml` runs
+  `omarchy-update-available` and `checkupdates`, reads the last full upgrade out
+  of pacman's log, and the page installs with
+  `omarchy-launch-floating-terminal-with-presentation omarchy-update` -- the
+  same command omarchy's own bar widget runs, because the update wants sudo and
+  prints as it goes. Auto-checking is a toggle and an interval.
+- **Widgets** replaces the "Plugins" placeholder and moved to the Shell group.
+  It edits `bar.entries`: order, visibility, add and remove. That list had no UI
+  before and was hand-edited in `shell.json`. Omarchy's plugin manager is
+  deliberately not here -- its plugins belong to omarchy's bar, which is off.
+- **Panels** grew an "Added panels" group: Tasks, Messages and Calendar. The
+  first two carry the panel sizes and fetch counts; the calendar page flips the
+  same switches its own settings view does, through `CalendarData`, which stays
+  the only writer of `~/.config/omarchy/calendar-panel.json`.
+- **Services** grew the agent-usage refresh interval and a read-only "Added
+  services" group: whether gtasks and gmessagesd are up, when the calendar last
+  synced, where display rules are saved.
+
+New config lives in an `omarchy` section of the C++ schema
+(`plugin/src/Caelestia/Config/omarchyconfig.hpp`), so it hot-reloads out of
+`~/.config/caelestia/shell.json` like every other caelestia setting:
+
+```json
+{
+  "omarchy": {
+    "tasks": { "cardWidth": 320, "maxCards": 3, "maxHeight": 0.62 },
+    "messages": {
+      "panelWidth": 560,
+      "conversationCount": 50,
+      "messageCount": 100
+    },
+    "agents": { "refreshInterval": 60000 },
+    "updates": { "autoCheck": true, "checkInterval": 21600000 }
+  }
+}
+```
+
+Those knobs replaced hardcoded constants in
+`modules/tasks/{Wrapper,Content}.qml`, `modules/messages/Wrapper.qml`,
+`services/Messages.qml` and `services/AgentUsage.qml`.
+
+**The plugin must be rebuilt for the new section**, and the running shell must
+be restarted to load the rebuilt library:
+
+```bash
+cmake -B ~/shell/build -DVERSION=2.4.0   # git describe finds no tag in dotfiles
+cmake --build ~/shell/build
+pkill -f "^qs -p /home/oh/shell" && caelestia-shell-omarchy
+```
+
+A shell still running the old library has no `Config.omarchy` and every page
+that reads it breaks, so the restart is not optional. The AUR `caelestia-shell`
+package installs its own `/usr/lib/qt6/qml/Caelestia`, and `qmllint` resolves
+that one first -- which is why it reports `omarchy` as missing on
+`ConfigSingleton`. The shell itself takes the local build:
+`caelestia-shell-omarchy` exports `QML2_IMPORT_PATH=~/shell/build/qml`.
+
+Known gaps:
+
+- A background changed by another route (omarchy's own picker,
+  `SUPER+CTRL+SPACE`) shows on the wallpaper page the next time it opens. The
+  theme name is watched; the background symlink is read on demand.
+- `OmarchyUpdates` is a lazily loaded singleton, so nothing checks for updates
+  until the Updates page has been opened once in a session. After that the
+  interval applies for the rest of the session. Omarchy's own bar widget still
+  checks on its own six-hour timer, in the other shell.
+- The launcher's own wallpaper mode still goes through `caelestia wallpaper`.
+  Only the settings pages were rewired.
+- Installing and removing themes is still `omarchy theme install` / the omarchy
+  menu; the Colours page only picks among what is installed.
+- A theme directory that is a symlink is listed (the theme scan is
+  non-recursive) but its backgrounds are found through a recursive scan rooted
+  at the resolved directory, so they are listed too. A symlinked `backgrounds`
+  subdirectory inside a theme would not be.
+
+## Clickable notifications (2026-09-08)
+
+Omarchy's own toasts carry their click action as data, not as a libnotify
+action: `omarchy-notification-send --exec prog args...` writes the argv as a
+JSON string into the `omarchy-exec-argv` hint (see
+`omarchy-notification-send:179`), and omarchy's notification plugin runs it from
+there. Caelestia read only libnotify actions, so every omarchy toast built that
+way went dead when this shell took the DBus name -- the screenshot toast's "Edit
+with Super + Alt + , (or click this)" being the one you notice.
+
+- `NotifData.execArgv` holds the validated argv, and `invokeDefault()` is the
+  one entry point a click, a card action and the `invokeLast` IPC all go
+  through: run `execArgv` if there is one, otherwise the libnotify action named
+  `default` (or the only action, if there is exactly one).
+- The argv rides in the history file, so a toast restored after a shell restart
+  is still clickable. A libnotify action cannot be: its sender is gone.
+- `utils/NotificationLogic.js` validates. It fails closed on anything that is
+  not an array of strings with a non-empty, non-`-`-leading program, and it
+  accepts both shapes the value arrives in: the JSON string from a live hint,
+  and the list-like a `var` property hands back after a restore.
+- Commands run as `bash -lc 'exec "$@"' bash <argv>`, the same form as omarchy's
+  `Util.execArgv`. Every argument stays a positional parameter, so a filename
+  holding `$(...)` or a semicolon is never re-tokenized.
+- `notifs.actionOnClick` gates the whole-card click and ships `false`; it is set
+  to `true` in `~/.config/caelestia/shell.json`.
+
+### The history panel (2026-09-08, second pass)
+
+The first pass wired the toast only. The sidebar's notification history
+(`modules/sidebar/NotifGroupList.qml`) bound right click to expand, middle click
+to close and a horizontal drag to dismiss, and left click to nothing at all, so
+every notification went dead the moment its toast timed out.
+
+- Left click there now calls the same `invokeDefault()`, behind the same
+  `notifs.actionOnClick` gate.
+- `invokeDefault()` returns whether it ran anything. The sidebar closes only on
+  a true, so clicking a notification that carries no command leaves the panel
+  open instead of shutting it under the pointer.
+- Qt does not emit `clicked` while a MouseArea drag is active, so the
+  swipe-to-dismiss gesture cannot fire the command on its way out. Verified with
+  a real drag, not by reading the docs.
+- The lock screen's dock (`modules/lock/NotifGroup.qml`) renders a summary with
+  no per-notification rows and is deliberately left alone. A locked screen
+  should not launch programs.
+
+### The shell's own notifications
+
+A text announced by `services/Messages.qml` carries the same hint, so clicking
+it shows the thread it arrived in. The argv is
+`qs -p <shellDir> ipc call messages open <account> <conversation>`: the shell
+re-enters itself over IPC rather than holding a callback, because a callback
+dies with the shell and the hint does not.
+
+- `Messages.showConversation()` is what that IPC calls. It starts the daemon if
+  it is down, opens the panel on the active screen, and opens the thread.
+- A click that lands before `gmessagesd` is up would have its thread read
+  dropped, leaving the panel spinning, so it parks in `requestedConversationId`
+  and opens when `ready` turns true. That is the ordinary case right after a
+  shell restart.
+- Caelestia's own area picker (`modules/areapicker/Picker.qml`) still announces
+  a plain `notify-send`. Nothing here binds it: omarchy owns screenshots, and
+  `SUPER + SHIFT + S` runs `omarchy-capture-screenshot`.
+
+### Tests
+
+- `tests/run.sh` runs the QML unit tests over the validation and action-choice
+  logic (`/usr/lib/qt6/bin/qmltestrunner`, offscreen).
+- `tests/click-matrix.sh` clicks one notification of each shape against the
+  running shell: the omarchy hint, hostile argv, a libnotify `default`, a lone
+  action, two ambiguous actions, no action at all, a malformed hint, and a text.
+  It sends real notifications and takes them back out with `notifs clearFrom`.

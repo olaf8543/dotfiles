@@ -1,8 +1,11 @@
 pragma Singleton
 
+import "../utils/MessagesTyping.js" as MessagesTyping
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Caelestia.Config
+import qs.services
 
 // Google Messages, held open by `gmessagesd serve`.
 //
@@ -22,8 +25,8 @@ Singleton {
     readonly property string binary: Quickshell.env("GMESSAGESD_BIN") || `${Quickshell.env("HOME")}/shell/ign/gmessagesd/gmessagesd`
 
     // How many threads the list holds, and how far back a thread is read.
-    readonly property int conversationCount: 50
-    readonly property int messageCount: 100
+    readonly property int conversationCount: GlobalConfig.omarchy.messages.conversationCount
+    readonly property int messageCount: GlobalConfig.omarchy.messages.messageCount
 
     // The networks the daemon carries, which is Google alone. Shape:
     // [{name, label, icon, status}], e.g. {name: "google", label: "Google",
@@ -53,6 +56,28 @@ Singleton {
 
     // The open network's own list.
     readonly property var conversations: conversationsByAccount[account] ?? []
+
+    // Who is typing, keyed by account, then by thread, then by the participant
+    // the daemon named. Shape:
+    // {"google": {"7|abc": {"11|+14125550188": {name: "Ada", until: 1757280000000}}}}
+    // `until` is when that notice lapses, in milliseconds since the epoch.
+    //
+    // The shape and the wording built from it live in utils/MessagesTyping.js,
+    // so both can be tested; this holds the map and the clock.
+    property var typingByAccount: ({})
+
+    // How long one typing notice stands for without another arriving.
+    //
+    // It has to lapse on a clock here rather than on Google's word, for two
+    // reasons: the phone often never sends its stop at all, and the daemon
+    // drops pushes to a front end that has fallen behind, so even a stop that
+    // was sent can be lost. Fifteen seconds is what the mautrix bridge allows
+    // the same notice.
+    readonly property int typingWindowMillis: 15 * 1000
+
+    // How many threads have somebody typing in them, which is what the lapse
+    // timer runs on: nothing walks this map on a timer while it is empty.
+    readonly property int typingThreadCount: MessagesTyping.threadCount(typingByAccount)
 
     // The thread the panel is reading, or "" for the list. Always a thread of
     // the open account, because leaving the list is what opens one.
@@ -102,6 +127,11 @@ Singleton {
 
     // A thread list has arrived, so the panel has something to paint.
     property bool ready: false
+
+    // A thread a notification click asked for before the daemon was up. The
+    // read would have been dropped and left the panel spinning, so it waits
+    // here for `ready` instead.
+    property string requestedConversationId: ""
 
     readonly property bool running: proc.running
 
@@ -229,6 +259,34 @@ Singleton {
         return Qt.formatDate(when, Qt.locale(), Locale.ShortFormat);
     }
 
+    // Who is typing in one thread, as [{name, until}]. Empty for a thread with
+    // nobody typing in it, which is nearly all of them nearly all the time.
+    //
+    // The account defaults the way `conversations` does, to the open one, so a
+    // thread that reached the panel without naming its network still answers.
+    function typingIn(accountName: string, conversationId: string): var {
+        return MessagesTyping.typistsIn(typingByAccount, accountName || account, conversationId);
+    }
+
+    // Whether anybody is typing in a thread, which is what puts the bubble
+    // above the reply box.
+    function isTyping(conv: var): bool {
+        return conv ? typingIn(conv.account, conv.id).length > 0 : false;
+    }
+
+    // Who is typing in a thread, named, for the line above the pulsing dots.
+    // "" when there is nobody worth naming, which is what a one-to-one thread
+    // always answers: there is only one person it could be.
+    function typingWho(conv: var): string {
+        return conv ? MessagesTyping.who(typingIn(conv.account, conv.id), conv.group ?? false) : "";
+    }
+
+    // How a thread's row in the list says somebody is typing in it, "" for a
+    // thread where nobody is.
+    function typingLabel(conv: var): string {
+        return conv ? MessagesTyping.label(typingIn(conv.account, conv.id), conv.group ?? false) : "";
+    }
+
     // How an attachment is named in a bubble the panel does not draw the file
     // in: what Google called it, or what it is, and how big it is.
     function mediaLabel(media: var): string {
@@ -289,6 +347,24 @@ Singleton {
         failureByAccount = Object.assign({}, failureByAccount, {
             [name]: message
         });
+    }
+
+    // Take one typing notice. A start stands for `typingWindowMillis`, and
+    // each repeat of it pushes that out; a stop drops the person outright.
+    //
+    // Both of these assign only when the map actually changes, because
+    // assigning it re-evaluates the label on every row of the list.
+    function applyTyping(notice: var): void {
+        const next = MessagesTyping.applied(typingByAccount, notice.account || "google", notice, Date.now() + typingWindowMillis);
+        if (next)
+            typingByAccount = next;
+    }
+
+    // Drop every notice that has lapsed.
+    function pruneTyping(): void {
+        const next = MessagesTyping.pruned(typingByAccount, Date.now());
+        if (next)
+            typingByAccount = next;
     }
 
     // Start the daemon if it is not already up. Cheap to call on every open.
@@ -403,6 +479,23 @@ Singleton {
                 root.threadFailure = response.error;
         });
         markThreadRead(id);
+    }
+
+    // Show a thread, opening the panel if it is shut. The click target of a
+    // message notification, reached over IPC (see announcementCommand).
+    function showConversation(name: string, id: string): void {
+        ensureRunning();
+        if (name)
+            account = name;
+
+        const state = ShellState.forActive();
+        if (state)
+            state.messages = true;
+
+        if (ready)
+            openConversation(id);
+        else
+            requestedConversationId = id;
     }
 
     function closeConversation(): void {
@@ -586,7 +679,9 @@ Singleton {
         else if (event.event === "message") {
             announceMessage(event.message);
             appendMessage(event.message);
-        } else if (event.event === "reload")
+        } else if (event.event === "typing")
+            applyTyping(event.typing);
+        else if (event.event === "reload")
             loadAccountConversations(event.account ?? account);
     }
 
@@ -666,9 +761,20 @@ Singleton {
         const command = ["notify-send", "--app-name=Messages", "--urgency=normal"];
         if (conv?.avatarPath)
             command.push(`--icon=${conv.avatarPath}`);
+        if (conv?.id)
+            command.push(`--hint=string:omarchy-exec-argv:${JSON.stringify(openConversationArgv(conv))}`);
         command.push(conv?.name || message.sender || qsTr("Messages"));
         command.push(announcementBody(conv, message));
         return command;
+    }
+
+    // What clicking the notification runs. Carried as omarchy's
+    // `omarchy-exec-argv` hint rather than a libnotify action, because the hint
+    // is persisted with the notification: a text still opens its thread after
+    // the shell has restarted, when a live action would be gone with its
+    // sender. See utils/NotificationLogic.js.
+    function openConversationArgv(conv: var): var {
+        return ["qs", "-p", Quickshell.shellDir, "ipc", "call", "messages", "open", conv.account || root.account, conv.id];
     }
 
     // What the notification says: the message, or what came attached to it
@@ -729,12 +835,36 @@ Singleton {
         }, response => root.applyConversations(name, response));
     }
 
+    onReadyChanged: {
+        if (ready && requestedConversationId) {
+            openConversation(requestedConversationId);
+            requestedConversationId = "";
+        }
+    }
+
+    // Lapses the typing notices Google never withdrew. Runs only while
+    // somebody is typing, which is almost never.
+    Timer {
+        interval: 1000
+        repeat: true
+        running: root.typingThreadCount > 0
+        onTriggered: root.pruneTyping()
+    }
+
     // Keeps the refresh indicator up long enough to be read.
     Timer {
         id: refreshFloor
 
         interval: root.busyFloorMillis
         onTriggered: root.settleRefreshing()
+    }
+
+    IpcHandler {
+        function open(account: string, conversation: string): void {
+            root.showConversation(account, conversation);
+        }
+
+        target: "messages"
     }
 
     Process {
@@ -762,6 +892,7 @@ Singleton {
             root.pending = ({});
             root.conversationsByAccount = ({});
             root.statusByAccount = ({});
+            root.typingByAccount = ({});
             root.closeConversation();
             // A daemon that was asked to make way says nothing about it; the
             // replacement reads the session file again on the way up.

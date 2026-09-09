@@ -101,6 +101,16 @@ LazyListView {
                 else
                     modelData?.close();
             }
+            // Same left click the toast answers to. The sidebar closes only
+            // when the click actually ran something, so a click on a
+            // notification with no action leaves the panel where it was.
+            onClicked: event => {
+                if (!Config.notifs.actionOnClick || event.button !== Qt.LeftButton)
+                    return;
+
+                if (modelData?.invokeDefault())
+                    root.screenState.sidebar = false;
+            }
 
             ParallelAnimation {
                 running: notif.modelData?.closed ?? false

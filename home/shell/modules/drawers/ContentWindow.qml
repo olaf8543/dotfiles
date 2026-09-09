@@ -76,7 +76,7 @@ StyledWindow {
     name: "drawers"
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: (fsTransitionProg > 0 && contentItem.Config.general.showOverFullscreen) || (hasSpecialWorkspace && hasFullscreenOnNormalWs) ? WlrLayer.Overlay : WlrLayer.Top
-    WlrLayershell.keyboardFocus: screenState.launcher || screenState.session || screenState.tasks || screenState.messages || screenState.calendar || dashboardHasKeyboard ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: screenState.launcher || screenState.session || screenState.tasks || screenState.messages || screenState.calendar || screenState.osdEqualiser || dashboardHasKeyboard ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
     mask: hasFullscreen ? emptyRegion : regions
 
@@ -131,6 +131,11 @@ StyledWindow {
                 return true;
             if (root.dashboardHasKeyboard)
                 return true;
+            // The equaliser face of the OSD is driven from the keyboard, so it
+            // needs the grab that actually routes keys to this window. The
+            // OSD's other faces do not: they are pointer and hover driven.
+            if (s.osdEqualiser)
+                return true;
             if (panels.popouts.currentName.startsWith("traymenu") && (panels.popouts.current as StackView)?.depth > 1)
                 return true;
             return false;
@@ -145,14 +150,15 @@ StyledWindow {
             root.screenState.tasks = false;
             root.screenState.messages = false;
             root.screenState.calendar = false;
+            // OSD before the face, so the exit keeps the face it had.
+            root.screenState.osd = false;
+            root.screenState.osdEqualiser = false;
             panels.popouts.hasCurrent = false;
             bar.closeTray();
         }
     }
 
     Connections {
-        target: root.screenState
-
         function onPopoutToggleRequested(mode: string): void {
             const popouts = panels.popouts;
             // detachedMode must be checked ("any" = a nexus page): queuedMode
@@ -165,6 +171,8 @@ StyledWindow {
             else
                 popouts.detach(mode);
         }
+
+        target: root.screenState
     }
 
     StyledRect {

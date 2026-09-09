@@ -23,7 +23,7 @@ Item {
 
     // Wide enough for a task's name and its date beside it, which is the same
     // thing the TUI's minimum card width buys.
-    readonly property int cardWidth: 320
+    readonly property int cardWidth: Config.omarchy.tasks.cardWidth
     readonly property int cardSpacing: Tokens.spacing.small
 
     // Room either side of the cards for the chevrons that point at the lists
@@ -31,7 +31,7 @@ Item {
     readonly property int chevronGutter: Tokens.padding.extraLarge
 
     // Cards on screen at once before the row starts scrolling.
-    readonly property int cardsShown: Math.max(1, Math.min(Tasks.cards.length, Math.floor((maxWidth - padding * 2 + cardSpacing) / (cardWidth + cardSpacing)), 3))
+    readonly property int cardsShown: Math.max(1, Math.min(Tasks.cards.length, Math.floor((maxWidth - padding * 2 + cardSpacing) / (cardWidth + cardSpacing)), Config.omarchy.tasks.maxCards))
 
     readonly property int rowHeight: 34
     readonly property int longestCard: Math.max(1, ...Tasks.cards.map(card => card.rows.length))

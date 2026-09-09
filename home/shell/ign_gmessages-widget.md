@@ -388,6 +388,48 @@ do-not-disturb and its history apply.
   and re-reads a thread does not announce the history again.
 - Clicking the notification does nothing yet: it carries no action.
 
+## Typing
+
+Somebody typing shows up in two places, and in neither of them is there anything
+to press.
+
+- **In the thread**, as the bubble their message is about to arrive in: three
+  dots pulsing in a row, above the reply box. A group also names who, on the
+  line the sender's name goes on in an incoming bubble.
+- **In the thread list**, as the row's second line, in the accent colour where
+  the snippet normally is. That is how a thread that is not open says anybody is
+  typing in it.
+
+Google names a typist by bare phone number, so the daemon matches that against
+the thread's participants on the last ten digits, the same way the vCard photos
+are matched. A number the thread does not list gets no name, and the panel says
+"typing…" without one. Our own typing, which the phone reports back when the SIM
+is a participant of the thread, is dropped.
+
+The wording counts everyone typing, not just the ones with names, so two people
+typing with one name between them reads "Ada and 1 other are typing…" rather
+than claiming Ada is the only one at it.
+
+### Why a notice lapses on a clock
+
+The phone re-sends "started typing" every few seconds for as long as a person
+keeps typing, and sends "stopped" when they finish. In practice the stop is the
+part that goes missing: the phone often never sends it, and a daemon whose front
+end has fallen behind drops pushes rather than blocking, so even one that was
+sent can be lost.
+
+So the panel does not wait to be told. Each notice stands for fifteen seconds
+and each repeat pushes that out; a person who stops typing without saying so has
+their indicator go down about fifteen seconds later. Fifteen is what the mautrix
+bridge allows the same notice.
+
+The split is deliberate: the daemon reports what Google said, and the panel is
+what expires it. Only the panel has a clock ticking with no events arriving, and
+it would need the guard regardless of what the daemon did.
+
+Sending our own typing is not wired up. `libgm` carries it, so it is a small
+addition, but nothing here tells the other side you are writing.
+
 ## Working on the panel without a Google account
 
 `ign/mock-gmessagesd.py` speaks the same protocol with canned threads, so the
@@ -435,6 +477,26 @@ WAYLAND_DISPLAY=wayland-2 ./wl-click 700 600 1920 1080 wheel -3 # scroll up
 
 The width and height are the compositor's own: a virtual pointer's absolute
 motion is a fraction of the output rather than a pixel count.
+
+`MOCK_TYPING_SECONDS` has somebody type. It is the quiet gap before each bout
+rather than the period of one, so a bout comes round every
+`MOCK_TYPING_SECONDS` + `MOCK_TYPING_HOLD_SECONDS`, and they keep typing for the
+hold (4 seconds by default) before stopping. A hold longer than five seconds
+re-sends the start on the way through, the way the phone does it. Nothing the
+panel asks for produces a typing notice, so this is the only way to reach the
+indicator.
+
+- `MOCK_TYPING_THREAD` pins every notice to one thread id, the way
+  `MOCK_INCOMING_THREAD` does. Which thread is open decides what is exercised:
+  the bubble above the reply box, or the row in the list.
+- The group thread has two people typing at once, which is the case the panel
+  has to name and count. `MOCK_TYPING_UNNAMED` blanks the second name, which is
+  the mixed case: the wording then has to count somebody it cannot name.
+- `MOCK_TYPING_NEVER_STOPS` sends one start and then goes quiet, which is the
+  phone dropping off mid-sentence. Watch the indicator lapse on its own about
+  fifteen seconds in.
+- An unprompted message types for a moment before it lands, so the indicator
+  giving way to the bubble is exercised too.
 
 Set `MOCK_INCOMING_SECONDS` to be texted unprompted on that interval, which is
 the only way to exercise the unread mark and the notification -- nothing the
@@ -495,6 +557,7 @@ the three patches (grep for `LOCAL PATCH`), update `UPSTREAM-VERSION`, rebuild.
   thread refuses. Nothing here can tell in advance; Google's answer arrives in
   the header line.
 - A notification carries no action, so clicking it does not open the thread.
+- Nothing tells the other side that you are typing. The indicator is one way.
 - The protocol is reverse-engineered. It breaks when Google changes it, and the
   fix is a newer `mautrix-gmessages`: `go get -u go.mau.fi/mautrix-gmessages`
   then rebuild.

@@ -3,6 +3,7 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Caelestia.Config
 
 // AI agent subscription usage, as collected by Omarchy.
 //
@@ -15,7 +16,7 @@ Singleton {
 
     // A refresh this recent is good enough; opening the dashboard repeatedly
     // must not spawn a collector each time.
-    readonly property int minRefreshInterval: 60000
+    readonly property int minRefreshInterval: GlobalConfig.omarchy.agents.refreshInterval
 
     readonly property string usageDir: `${Quickshell.env("XDG_STATE_HOME") || `${Quickshell.env("HOME")}/.local/state`}/omarchy/agents/usage`
 

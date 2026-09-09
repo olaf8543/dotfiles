@@ -15,6 +15,12 @@ PersistentProperties {
     property bool messages
     property bool calendar
 
+    // Whether the OSD is showing the equaliser instead of the volume and
+    // brightness sliders. Toggled by the "equaliser" shortcut; it also keeps
+    // the OSD from hiding on its timer or when the pointer leaves, because a
+    // panel opened to be typed at should not vanish under the user.
+    property bool osdEqualiser
+
     // Dashboard state. The open tab is deliberately absent: it lives in
     // modules/dashboard/Content.qml, which the drawer destroys on close, so
     // every open starts on the first tab instead of scrolling to wherever the

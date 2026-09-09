@@ -16,6 +16,11 @@ StyledRect {
     required property bool selected
     required property int avatarSize
 
+    // Somebody typing displaces the snippet, in the accent colour so the row
+    // reads as happening now rather than as a new last message. It is the
+    // whole of how a thread that is not open says anybody is typing in it.
+    readonly property string typingLabel: Messages.typingLabel(conversation)
+
     signal clicked
 
     color: selected ? Colours.palette.m3secondaryContainer : "transparent"
@@ -57,9 +62,9 @@ StyledRect {
 
             StyledText {
                 Layout.fillWidth: true
-                text: root.conversation.snippet
+                text: root.typingLabel || root.conversation.snippet
                 font: Tokens.font.label.small
-                color: Colours.palette.m3onSurfaceVariant
+                color: root.typingLabel ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
                 elide: Text.ElideRight
                 maximumLineCount: 1
             }

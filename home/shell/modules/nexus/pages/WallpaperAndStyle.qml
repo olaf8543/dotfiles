@@ -10,6 +10,13 @@ import qs.components.images
 import qs.services
 import qs.modules.nexus.common
 
+// Wallpaper and style, as omarchy decides them.
+//
+// The picture and the palette both come from the active omarchy theme, so this
+// page reports them and hands off to the two pickers. Caelestia's own wallpaper
+// switch and light/dark switch are deliberately absent: this shell does not
+// draw the background (omarchy-shell does) and the theme decides the mode, so
+// both would be controls that appear to work and do nothing.
 PageBase {
     id: root
 
@@ -40,7 +47,8 @@ PageBase {
 
             Loader {
                 anchors.centerIn: parent
-                opacity: Config.background.wallpaperEnabled ? 0 : 1
+
+                opacity: OmarchyTheme.background ? 0 : 1
                 active: opacity > 0
 
                 sourceComponent: ColumnLayout {
@@ -55,7 +63,7 @@ PageBase {
 
                     StyledText {
                         Layout.alignment: Qt.AlignHCenter
-                        text: qsTr("Wallpaper disabled")
+                        text: qsTr("No background set")
                         color: Colours.palette.m3onSurfaceVariant
                         font: Tokens.font.body.large
                     }
@@ -70,7 +78,7 @@ PageBase {
 
             Item {
                 anchors.fill: parent
-                opacity: Config.background.wallpaperEnabled ? 1 : 0
+                opacity: OmarchyTheme.background ? 1 : 0
 
                 Behavior on opacity {
                     Anim {
@@ -123,7 +131,7 @@ PageBase {
                     id: wallImg
 
                     anchors.fill: parent
-                    source: Wallpapers.current
+                    source: OmarchyTheme.background
                     preventInit: wallIndicatorLoader.opacity > 0
                     fadeOutAnim: Anim.DefaultEffects
                     fadeInAnim: Anim.SlowEffects
@@ -153,7 +161,6 @@ PageBase {
                 type: IconTextButton.Tonal
                 horizontalPadding: Tokens.padding.extraLarge
                 verticalPadding: Tokens.padding.medium
-                disabled: !Config.background.wallpaperEnabled
                 onClicked: root.nState.openSubPage(1) // Wallpaper page
             }
 
@@ -170,29 +177,32 @@ PageBase {
             }
         }
 
-        ToggleRow {
-            first: true
-            text: qsTr("Display wallpaper")
-            checked: Config.background.wallpaperEnabled
-            onToggled: GlobalConfig.background.wallpaperEnabled = checked
-        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Tokens.spacing.extraSmall / 2
 
-        ToggleRow {
-            Layout.topMargin: Tokens.spacing.extraSmall / 2 - parent.spacing
+            NavRow {
+                first: true
+                icon: "palette"
+                text: qsTr("Theme")
+                subtext: OmarchyTheme.themeLabel
+                onClicked: root.nState.openSubPage(3)
+            }
 
-            text: qsTr("Transparency")
-            subtext: qsTr("Base %1, layers %2").arg(Colours.transparency.base).arg(Colours.transparency.layers)
-            checked: Colours.transparency.enabled
-            onToggled: GlobalConfig.appearance.transparency.enabled = checked
-        }
+            NavRow {
+                icon: "image"
+                text: qsTr("Background")
+                subtext: OmarchyTheme.backgroundLabel
+                onClicked: root.nState.openSubPage(1)
+            }
 
-        ToggleRow {
-            Layout.topMargin: Tokens.spacing.extraSmall / 2 - parent.spacing
-
-            last: true
-            text: qsTr("Dark theme")
-            checked: !Colours.light
-            onToggled: Colours.setMode(checked ? "dark" : "light")
+            ToggleRow {
+                last: true
+                text: qsTr("Transparency")
+                subtext: qsTr("Base %1, layers %2").arg(Colours.transparency.base).arg(Colours.transparency.layers)
+                checked: Colours.transparency.enabled
+                onToggled: GlobalConfig.appearance.transparency.enabled = checked
+            }
         }
     }
 }

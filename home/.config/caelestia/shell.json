@@ -15,7 +15,7 @@
         },
         "entries": [
             {
-                "enabled": true,
+                "enabled": false,
                 "id": "logo"
             },
             {
@@ -52,7 +52,8 @@
             }
         ],
         "popouts": {
-            "activeWindow": false
+            "activeWindow": false,
+            "tray": true
         },
         "statusIcons": [
             {
@@ -84,6 +85,17 @@
                 "id": "battery"
             }
         ],
+        "tray": {
+            "background": false,
+            "compact": true,
+            "iconSubs": [
+                {
+                    "icon": "strawberry-symbolic",
+                    "id": "Strawberry"
+                }
+            ],
+            "recolour": true
+        },
         "workspaces": {
             "showWindows": false,
             "showWindowsOnSpecialWorkspaces": false,
@@ -214,6 +226,9 @@
     "lock": {
         "enabled": false
     },
+    "notifs": {
+        "actionOnClick": true
+    },
     "services": {
         "playerAliases": [
             {
@@ -246,6 +261,7 @@
         }
     },
     "sidebar": {
+        "enabled": true,
         "showOnHover": true
     },
     "utilities": {

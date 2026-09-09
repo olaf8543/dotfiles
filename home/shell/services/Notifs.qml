@@ -64,6 +64,7 @@ Singleton {
                     appIcon: n.appIcon,
                     appName: n.appName,
                     image: n.image,
+                    execArgv: n.execArgv,
                     expireTimeout: n.expireTimeout,
                     urgency: n.urgency,
                     resident: n.resident,
@@ -147,6 +148,14 @@ Singleton {
                 notif.close();
         }
 
+        // Everything one app has sent. Narrower than clear(), which takes the
+        // history with it; tests/click-matrix.sh uses this to take its own
+        // notifications back out.
+        function clearFrom(app: string): void {
+            for (const notif of root.list.filter(n => n.appName === app))
+                notif.close();
+        }
+
         // Omarchy compatibility: the SUPER+comma keybind family targets these.
         function dismissOne(): void {
             const newest = root.popups[0];
@@ -159,14 +168,8 @@ Singleton {
                 notif.popup = false;
         }
 
-        // No-op for a notification restored from disk: persisting strips the
-        // invoke closure, and the sender is gone anyway.
         function invokeLast(): void {
-            const notif = root.list[0];
-            if (!notif)
-                return;
-            const action = notif.actions.find(a => a.identifier === "default") ?? notif.actions[0];
-            action?.invoke?.();
+            root.list[0]?.invokeDefault();
         }
 
         function isDndEnabled(): bool {

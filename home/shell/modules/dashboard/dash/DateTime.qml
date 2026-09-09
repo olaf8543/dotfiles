@@ -42,18 +42,13 @@ Item {
             font: Tokens.font.clock.size(28).weight(Font.DemiBold).build()
         }
 
-        Loader {
-            asynchronous: true
+        StyledText {
             Layout.alignment: Qt.AlignHCenter
 
-            active: GlobalConfig.services.useTwelveHourClock
-            visible: active
-
-            sourceComponent: StyledText {
-                text: Time.amPmStr
-                color: Colours.palette.m3primary
-                font: Tokens.font.clock.size(18).weight(Font.DemiBold).build()
-            }
+            visible: GlobalConfig.services.useTwelveHourClock
+            text: Time.amPmStr
+            color: Colours.palette.m3primary
+            font: Tokens.font.clock.size(18).weight(Font.DemiBold).build()
         }
     }
 }

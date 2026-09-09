@@ -47,6 +47,21 @@ Item {
     // appears.
     readonly property real rightReserved: messages.width * (1 - messages.offsetScale)
 
+    // The panels whose content paints above a popout's background but below
+    // the popout's own content -- every panel declared ahead of the popout
+    // layer below. Overlapping one of them is what leaves a popout sandwiched,
+    // so these are the ones worth testing for it.
+    readonly property list<Item> panelsUnderPopouts: [osdWrapper, notifications, sessionWrapper, launcher, dashboard, tasks, calendar, messages]
+
+    // Whether the bar popout has landed on one of them. A popout is anchored
+    // to the bar wherever the pointer is and cannot dodge, so it takes a
+    // ground of its own instead: see modules/bar/popouts/ClipWrapper.qml.
+    readonly property bool popoutOverPanel: !popouts.isDetached && panelsUnderPopouts.some(p => root.overlaps(popoutsWrapper, p))
+
+    function overlaps(a: Item, b: Item): bool {
+        return a.visible && b.visible && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+    }
+
     // The sideways dodge a centred panel takes to clear the reserved column:
     // half of it, so the panel's centre lands in the middle of what is left.
     // Clamped by the room the panel has to give, so one too wide for the free
@@ -187,6 +202,7 @@ Item {
 
         screen: root.screen
         borderThickness: root.borderThickness
+        overPanel: root.popoutOverPanel
     }
 
     Utilities.Wrapper {

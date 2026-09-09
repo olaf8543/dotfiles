@@ -13,6 +13,7 @@
 //     WAYLAND_DISPLAY=wayland-2 ./wl-click 470 600 1920 1080 right    # right click
 //     WAYLAND_DISPLAY=wayland-2 ./wl-click 470 600 1920 1080 move     # move only
 //     WAYLAND_DISPLAY=wayland-2 ./wl-click 470 600 1920 1080 wheel -3 # scroll up 3
+//     WAYLAND_DISPLAY=wayland-2 ./wl-click 470 600 1920 1080 drag 900 600 # swipe right
 //
 // The width and height are the compositor's own, since a virtual pointer's
 // absolute motion is a fraction of the output rather than a pixel count.
@@ -74,9 +75,20 @@ static uint32_t button_code(const char *name) {
     return 0;
 }
 
+// A drag has to travel in steps with a pause between them. A single jump to the
+// far end arrives as one motion event, and a MouseArea reads that as a click
+// that happened to land somewhere else.
+#define DRAG_STEPS 24
+#define DRAG_STEP_MICROS 12000
+
+static void sleep_micros(long micros) {
+    const struct timespec ts = {.tv_sec = micros / 1000000, .tv_nsec = (micros % 1000000) * 1000};
+    nanosleep(&ts, NULL);
+}
+
 int main(int argc, char **argv) {
     if (argc < 5) {
-        fprintf(stderr, "usage: %s <x> <y> <width> <height> [left|right|middle|move|wheel <notches>]\n",
+        fprintf(stderr, "usage: %s <x> <y> <width> <height> [left|right|middle|move|wheel <notches>|drag <x2> <y2>]\n",
                 argv[0]);
         return 2;
     }
@@ -112,6 +124,26 @@ int main(int argc, char **argv) {
                                               wl_fixed_from_int(notches * WHEEL_STEP), notches);
         zwlr_virtual_pointer_v1_frame(pointer);
         zwlr_virtual_pointer_v1_axis_stop(pointer, now_millis(), WL_POINTER_AXIS_VERTICAL_SCROLL);
+        zwlr_virtual_pointer_v1_frame(pointer);
+    } else if (!strcmp(action, "drag")) {
+        if (argc < 8) {
+            fprintf(stderr, "wl-click: drag needs an end point: drag <x2> <y2>\n");
+            return 2;
+        }
+        const int endX = atoi(argv[6]);
+        const int endY = atoi(argv[7]);
+        zwlr_virtual_pointer_v1_button(pointer, now_millis(), BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
+        zwlr_virtual_pointer_v1_frame(pointer);
+        wl_display_roundtrip(display);
+        for (int step = 1; step <= DRAG_STEPS; step++) {
+            const uint32_t stepX = (uint32_t)((int)x + (endX - (int)x) * step / DRAG_STEPS);
+            const uint32_t stepY = (uint32_t)((int)y + (endY - (int)y) * step / DRAG_STEPS);
+            zwlr_virtual_pointer_v1_motion_absolute(pointer, now_millis(), stepX, stepY, width, height);
+            zwlr_virtual_pointer_v1_frame(pointer);
+            wl_display_roundtrip(display);
+            sleep_micros(DRAG_STEP_MICROS);
+        }
+        zwlr_virtual_pointer_v1_button(pointer, now_millis(), BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
         zwlr_virtual_pointer_v1_frame(pointer);
     } else {
         const uint32_t button = button_code(action);

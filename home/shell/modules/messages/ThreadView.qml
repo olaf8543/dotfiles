@@ -182,6 +182,11 @@ VerticalFadeListView {
     // A delegate settling on its height moves the end of the list, and a new
     // message moves it too.
     onContentHeightChanged: Qt.callLater(followEnd)
+
+    // So does the view itself getting shorter, which is what the typing bubble
+    // appearing below it does: the content stays where it is while the bottom
+    // edge comes up over the newest message.
+    onHeightChanged: Qt.callLater(followEnd)
     onCountChanged: {
         Qt.callLater(followEnd);
         // A deleted message, or a refresh that returned fewer, must not leave

@@ -44,11 +44,11 @@ type vcardContact struct {
 	Photo   []byte
 }
 
-// numberPhotoKey keys a photo by dialable number rather than by participant
-// id, which is what a vCard can be matched on. A number with too few digits to
-// identify anyone answers "".
-// Example: numberPhotoKey("+1 (412) 555-0188") == "tel:4125550188".
-func numberPhotoKey(number string) string {
+// numberKey names a phone by its dialable number rather than by participant
+// id, which is what a vCard photo and a typing notice can both be matched on.
+// A number with too few digits to identify anyone answers "".
+// Example: numberKey("+1 (412) 555-0188") == "tel:4125550188".
+func numberKey(number string) string {
 	digits := digitsOf(number)
 	if len(digits) < 7 {
 		return ""
@@ -96,7 +96,7 @@ func (s *avatarStore) LoadVCardPhotos(path string) (int, error) {
 func (s *avatarStore) rememberContactPhoto(contact vcardContact) bool {
 	keys := make([]string, 0, len(contact.Numbers))
 	for _, number := range contact.Numbers {
-		if key := numberPhotoKey(number); key != "" {
+		if key := numberKey(number); key != "" {
 			keys = append(keys, key)
 		}
 	}
@@ -116,7 +116,7 @@ func (s *avatarStore) rememberContactPhoto(contact vcardContact) bool {
 // PathForNumber is the vCard photo for a dialable number, "" when the export
 // has none for it.
 func (s *avatarStore) PathForNumber(number string) string {
-	key := numberPhotoKey(number)
+	key := numberKey(number)
 	if key == "" {
 		return ""
 	}
@@ -157,7 +157,7 @@ func dialableNumber(property vcardProperty) string {
 	if strings.Contains(strings.ToUpper(property.Params), "QUOTED-PRINTABLE") {
 		return ""
 	}
-	if numberPhotoKey(property.Value) == "" {
+	if numberKey(property.Value) == "" {
 		return ""
 	}
 	return property.Value

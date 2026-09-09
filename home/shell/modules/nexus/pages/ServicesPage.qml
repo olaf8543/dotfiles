@@ -203,13 +203,60 @@ PageBase {
         }
 
         SelectRow {
-            last: true
             label: qsTr("GPU")
             subtext: Gpu.name ? qsTr("Monitoring: %1").arg(Gpu.name) : qsTr("Override for GPU type")
             menuOnTop: true
             menuItems: root.gpuItems
             active: root.gpuItems[GlobalConfig.services.gpuType]
             onSelected: item => GlobalConfig.services.gpuType = root.gpuItems.indexOf(item)
+        }
+
+        StepperRow {
+            last: true
+            label: qsTr("Agent usage refresh")
+            subtext: qsTr("How stale a collector run may be before the dashboard asks for another (seconds)")
+            value: GlobalConfig.omarchy.agents.refreshInterval / 1000
+            from: 15
+            to: 600
+            stepSize: 15
+            onMoved: v => GlobalConfig.omarchy.agents.refreshInterval = Math.round(v * 1000)
+        }
+
+        // The services behind the panels added on top of caelestia. Each is a
+        // process this shell holds open, so what matters here is whether it is
+        // up; its panel's own page carries the settings.
+        SectionHeader {
+            text: qsTr("Added services")
+        }
+
+        InfoRow {
+            first: true
+            icon: Tasks.ready ? "checklist" : "cloud_off"
+            label: qsTr("Tasks board")
+            subtext: Tasks.failure || qsTr("gtasks, one process for the shell's lifetime")
+            value: Tasks.ready ? qsTr("Ready") : Tasks.running ? qsTr("Starting") : qsTr("Stopped")
+        }
+
+        InfoRow {
+            icon: Messages.ready ? "sms" : "cloud_off"
+            label: qsTr("Messages daemon")
+            subtext: Messages.failure || qsTr("gmessagesd, one process for the shell's lifetime")
+            value: Messages.ready ? qsTr("Ready") : qsTr("Stopped")
+        }
+
+        InfoRow {
+            icon: "calendar_month"
+            label: qsTr("Calendar sync")
+            subtext: qsTr("Written by the omarchy-calendar-sync user timer")
+            value: CalendarData.syncedAt ? Qt.formatDateTime(CalendarData.syncedAt, "d MMM, hh:mm") : qsTr("Never")
+        }
+
+        InfoRow {
+            last: true
+            icon: "monitor"
+            label: qsTr("Displays")
+            subtext: Displays.persistable ? qsTr("Saved rules go to %1").arg(Displays.shortConfigPath) : qsTr("No monitors file to save rules in")
+            value: `${Displays.monitors.length}`
         }
     }
 }

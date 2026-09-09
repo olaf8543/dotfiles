@@ -123,6 +123,17 @@ o.bind("SUPER + SHIFT + A", "Audio", caelestia_ipc .. "popouts toggle audio")
 o.bind("SUPER + SHIFT + B", "Bluetooth", caelestia_ipc .. "popouts toggle bluetooth")
 o.bind("SUPER + SHIFT + W", "Wifi", caelestia_ipc .. "popouts toggle network")
 
+-- Equaliser. A face of the caelestia OSD rather than a nexus page, so it opens
+-- on the right edge where the volume sliders live and takes the keyboard while
+-- it is up: left/right pick a band, up/down move it, 0 flattens all three.
+--
+-- code:21 is the "=" key. Omarchy's resize cluster binds it that way in
+-- default/hypr/bindings/tiling.lua, so the unbind has to use the same form --
+-- "SUPER + equal" is a different key string and does not match it.
+-- Replaces "Shrink window left".
+hl.unbind("SUPER + code:21")
+o.bind("SUPER + code:21", "Equaliser", caelestia_ipc .. "drawers toggle osdEqualiser")
+
 -- Power/system and calendar keys open the caelestia equivalents: the session
 -- drawer replaces the omarchy system menu, the dashboard carries the calendar.
 hl.unbind("SUPER + ESCAPE")
@@ -168,7 +179,11 @@ hl.unbind("XF86MonBrightnessUp")
 hl.unbind("XF86MonBrightnessDown")
 hl.unbind("SHIFT + XF86MonBrightnessUp")
 hl.unbind("SHIFT + XF86MonBrightnessDown")
-o.bind("XF86MonBrightnessUp", "Brightness up", caelestia_ipc .. "brightness setFor eDP-1 +5%", { locked = true, repeating = true })
-o.bind("XF86MonBrightnessDown", "Brightness down", caelestia_ipc .. "brightness setFor eDP-1 5%-", { locked = true, repeating = true })
-o.bind("SHIFT + XF86MonBrightnessUp", "Brightness maximum", caelestia_ipc .. "brightness setFor eDP-1 100%", { locked = true, repeating = true })
-o.bind("SHIFT + XF86MonBrightnessDown", "Brightness minimum", caelestia_ipc .. "brightness setFor eDP-1 1%", { locked = true, repeating = true })
+o.bind("XF86MonBrightnessUp", "Brightness up", caelestia_ipc .. "brightness setFor eDP-1 +5%",
+    { locked = true, repeating = true })
+o.bind("XF86MonBrightnessDown", "Brightness down", caelestia_ipc .. "brightness setFor eDP-1 5%-",
+    { locked = true, repeating = true })
+o.bind("SHIFT + XF86MonBrightnessUp", "Brightness maximum", caelestia_ipc .. "brightness setFor eDP-1 100%",
+    { locked = true, repeating = true })
+o.bind("SHIFT + XF86MonBrightnessDown", "Brightness minimum", caelestia_ipc .. "brightness setFor eDP-1 1%",
+    { locked = true, repeating = true })

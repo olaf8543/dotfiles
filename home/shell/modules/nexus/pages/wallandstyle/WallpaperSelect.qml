@@ -2,10 +2,8 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
-import Quickshell
 import Caelestia.Components
 import Caelestia.Config
-import Caelestia.Models
 import qs.components
 import qs.components.controls
 import qs.components.filedialog
@@ -13,8 +11,29 @@ import qs.services
 import qs.utils
 import qs.modules.nexus.common
 
+// The omarchy backgrounds, the active theme's first and every other theme's
+// behind a tile of its own.
+//
+// A background belonging to another theme is applied with that theme, so the
+// palette on screen and the picture behind it come from the same place -- see
+// OmarchyTheme.apply(). Nothing here goes through caelestia's own wallpaper
+// command, which would write a palette of its own.
 PageBase {
     id: root
+
+    readonly property ThemeBackgrounds currentWalls: ThemeBackgrounds {
+        theme: OmarchyTheme.themeName
+    }
+
+    readonly property list<var> otherThemes: OmarchyTheme.themes.filter(t => t.name !== OmarchyTheme.themeName)
+
+    // Empty tiles keep the last row of a grid the same width as a full one.
+    function padded(list: list<var>): list<var> {
+        const padded = [...list];
+        while (padded.length < Config.nexus.wallpapersPerRow)
+            padded.push(null);
+        return padded;
+    }
 
     title: qsTr("Wallpapers")
     isSubPage: true
@@ -47,104 +66,53 @@ PageBase {
                     filterLabel: qsTr("Image files")
                     filters: Images.validImageExtensions
                     onAccepted: path => {
-                        Wallpapers.setWallpaper(path);
+                        OmarchyTheme.setBackground(path);
                         root.nState.closeSubPage();
                     }
                 }
             }
 
             IconTextButton {
-                icon: "shuffle"
-                text: qsTr("Random")
+                icon: "skip_next"
+                text: qsTr("Next")
                 font: Tokens.font.body.large
                 isRound: true
                 shapeMorph: true
                 horizontalPadding: Tokens.padding.extraLarge
                 verticalPadding: Tokens.padding.medium
                 type: IconTextButton.Tonal
-                onClicked: {
-                    Wallpapers.setRandom();
-                    root.nState.closeSubPage();
-                }
-            }
-        }
-
-        WallItem {
-            imgHeight: Math.round(width * 0.3)
-            radius: Tokens.rounding.extraLarge
-            source: Quickshell.shellPath("assets/wallpaper.webp")
-            text: qsTr("Featured wallpaper")
-            fillLabel: false
-            onClicked: {
-                Wallpapers.setWallpaper(Quickshell.shellPath("assets/wallpaper.webp"));
-                root.nState.closeSubPage();
+                onClicked: OmarchyTheme.nextBackground()
             }
         }
 
         StyledText {
-            Layout.topMargin: Tokens.spacing.large
-            text: qsTr("Local wallpapers")
+            text: qsTr("%1 backgrounds").arg(OmarchyTheme.themeLabel)
             font: Tokens.font.title.small
         }
 
         GridLayout {
             Layout.fillWidth: true
-            visible: localWalls.count > 0
+            visible: root.currentWalls.backgrounds.length > 0
 
             columns: Config.nexus.wallpapersPerRow
             rowSpacing: Tokens.spacing.medium
             columnSpacing: Tokens.spacing.large
 
             Repeater {
-                id: localWalls
-
-                model: {
-                    const walls = Wallpapers.list;
-                    const baseDir = Paths.wallsdir;
-                    const categories = {};
-                    const list = [];
-                    for (const w of walls) {
-                        if (w.parentDir !== baseDir) {
-                            const category = Wallpapers.getCategoryFor(w);
-                            if (category && (!(category in categories) || categories[category].name.localeCompare(w.name) > 0))
-                                categories[category] = w;
-                        } else {
-                            list.push(w);
-                        }
-                    }
-                    list.push(...Object.values(categories));
-                    list.sort((a, b) => ((a.parentDir === baseDir) - (b.parentDir === baseDir)) || a.name.localeCompare(b.name));
-                    while (list.length < Config.nexus.wallpapersPerRow)
-                        list.push(null);
-                    return list;
-                }
+                model: root.padded(root.currentWalls.backgrounds)
 
                 WallItem {
-                    required property FileSystemEntry modelData
+                    required property var modelData
 
                     // Empty placeholders for sizing
                     opacity: modelData ? 1 : 0
                     enabled: modelData
 
                     source: String(modelData?.path ?? "")
-                    text: {
-                        if (!modelData)
-                            return "";
-
-                        if (modelData.parentDir !== Paths.wallsdir) {
-                            const category = Wallpapers.getCategoryFor(modelData);
-                            return category.slice(0, 1).toUpperCase() + category.slice(1);
-                        }
-                        return modelData.name;
-                    }
+                    text: modelData ? OmarchyTheme.backgroundLabelFor(modelData.path) : ""
                     onClicked: {
-                        if (modelData.parentDir !== Paths.wallsdir) {
-                            root.nState.selectedWallpaperCategory = Wallpapers.getCategoryFor(modelData);
-                            root.nState.openSubPage(2); // Category page
-                        } else {
-                            Wallpapers.setWallpaper(modelData.path);
-                            root.nState.closeSubPage();
-                        }
+                        OmarchyTheme.setBackground(modelData.path);
+                        root.nState.closeSubPage();
                     }
                 }
             }
@@ -154,7 +122,7 @@ PageBase {
             Layout.fillWidth: true
 
             asynchronous: true
-            active: localWalls.count === 0
+            active: root.currentWalls.backgrounds.length === 0
             visible: active
 
             sourceComponent: StyledRect {
@@ -177,9 +145,55 @@ PageBase {
 
                     StyledText {
                         Layout.alignment: Qt.AlignHCenter
-                        text: qsTr("No local wallpapers found")
+                        text: qsTr("This theme ships no backgrounds")
                         color: Colours.palette.m3outline
                         font: Tokens.font.title.small
+                    }
+                }
+            }
+        }
+
+        StyledText {
+            Layout.topMargin: Tokens.spacing.large
+            text: qsTr("Other themes")
+            font: Tokens.font.title.small
+        }
+
+        StyledText {
+            Layout.bottomMargin: Tokens.spacing.extraSmall
+            text: qsTr("Picking one of their backgrounds switches to that theme")
+            color: Colours.palette.m3outline
+            font: Tokens.font.label.small
+        }
+
+        GridLayout {
+            Layout.fillWidth: true
+
+            columns: Config.nexus.wallpapersPerRow
+            rowSpacing: Tokens.spacing.medium
+            columnSpacing: Tokens.spacing.large
+
+            Repeater {
+                model: root.padded(root.otherThemes)
+
+                WallItem {
+                    id: themeItem
+
+                    required property var modelData
+
+                    readonly property ThemeBackgrounds walls: ThemeBackgrounds {
+                        theme: themeItem.modelData?.name ?? ""
+                    }
+
+                    // Empty placeholders for sizing
+                    opacity: modelData ? 1 : 0
+                    enabled: modelData
+
+                    source: walls.preview
+                    text: modelData?.label ?? ""
+                    onClicked: {
+                        root.nState.selectedTheme = modelData.name;
+                        root.nState.openSubPage(2); // Theme backgrounds page
                     }
                 }
             }

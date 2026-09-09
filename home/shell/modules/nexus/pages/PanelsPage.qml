@@ -13,6 +13,11 @@ PageBase {
         width: root.cappedWidth
         spacing: Tokens.spacing.extraSmall / 2
 
+        SectionHeader {
+            first: true
+            text: qsTr("Caelestia panels")
+        }
+
         NavRow {
             first: true
             icon: "dashboard"
@@ -48,6 +53,34 @@ PageBase {
             text: qsTr("Utilities")
             subtext: Config.utilities.enabled ? qsTr("Enabled") : qsTr("Disabled")
             onClicked: root.nState.openSubPage(5)
+        }
+
+        // Panels added on top of caelestia, each driven by a service of its own
+        SectionHeader {
+            text: qsTr("Added panels")
+        }
+
+        NavRow {
+            first: true
+            icon: "checklist"
+            text: qsTr("Tasks")
+            subtext: qsTr("Google Tasks board")
+            onClicked: root.nState.openSubPage(11)
+        }
+
+        NavRow {
+            icon: "sms"
+            text: qsTr("Messages")
+            subtext: qsTr("Google Messages")
+            onClicked: root.nState.openSubPage(12)
+        }
+
+        NavRow {
+            last: true
+            icon: "calendar_month"
+            text: qsTr("Calendar")
+            subtext: qsTr("Month view and agenda")
+            onClicked: root.nState.openSubPage(13)
         }
     }
 }

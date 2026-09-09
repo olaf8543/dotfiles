@@ -23,7 +23,7 @@ Item {
 
     // A board is a board, not a strip: it takes most of the screen and the
     // cards scroll inside whatever it gets.
-    readonly property real maxHeight: screen.height * 0.62
+    readonly property real maxHeight: screen.height * Config.omarchy.tasks.maxHeight
     readonly property real maxWidth: availableWidth - Tokens.padding.extraExtraLarge * 2
 
     property real offsetScale: shouldBeActive ? 0 : 1

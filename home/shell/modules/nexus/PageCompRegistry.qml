@@ -31,7 +31,7 @@ QtObject {
                     WallpaperSelect {}
                 }
                 Component {
-                    WallpaperCategory {}
+                    ThemeWallpapers {}
                 }
                 Component {
                     ColourSelect {}
@@ -91,13 +91,23 @@ QtObject {
                 }
             }
         },
+        Component {
+            // Displays
+            StackPage {
+                Component {
+                    DisplaysPage {}
+                }
+            }
+        },
 
         // System
         Component {
-            PlaceholderComp {}
-        },
-        Component {
-            PlaceholderComp {}
+            // Updates
+            StackPage {
+                Component {
+                    UpdatesPage {}
+                }
+            }
         },
 
         // Shell
@@ -138,6 +148,25 @@ QtObject {
                 }
                 Component {
                     BarClock {}
+                }
+
+                // Panels added on top of caelestia
+                Component {
+                    TasksPanel {}
+                }
+                Component {
+                    MessagesPanel {}
+                }
+                Component {
+                    CalendarPanel {}
+                }
+            }
+        },
+        Component {
+            // Widgets
+            StackPage {
+                Component {
+                    WidgetsPage {}
                 }
             }
         },

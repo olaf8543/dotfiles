@@ -15,13 +15,6 @@ QtObject {
         },
 
         // Connectivity
-        // TODO
-        // {
-        //     label: qsTr("Display"),
-        //     icon: "monitor",
-        //     description: qsTr("Output configuration"),
-        //     category: "connectivity"
-        // },
         {
             label: qsTr("Network"),
             icon: "wifi",
@@ -41,18 +34,18 @@ QtObject {
             description: qsTr("App volumes, sound devices"),
             category: "connectivity"
         },
+        {
+            label: qsTr("Displays"),
+            icon: "monitor",
+            description: qsTr("Resolution, scale, layout"),
+            category: "connectivity"
+        },
 
         // System
         {
             label: qsTr("Updates"),
             icon: "update",
-            description: qsTr("System updates"),
-            category: "system"
-        },
-        {
-            label: qsTr("Plugins"),
-            icon: "extension",
-            description: qsTr("Manage plugins"),
+            description: qsTr("Omarchy and package updates"),
             category: "system"
         },
 
@@ -60,7 +53,13 @@ QtObject {
         {
             label: qsTr("Panels"),
             icon: "dock_to_bottom",
-            description: qsTr("Dashboard, taskbar, launcher, sidebar"),
+            description: qsTr("Dashboard, taskbar, launcher, panels added here"),
+            category: "shell"
+        },
+        {
+            label: qsTr("Widgets"),
+            icon: "widgets",
+            description: qsTr("Bar entries, order, visibility"),
             category: "shell"
         },
         {

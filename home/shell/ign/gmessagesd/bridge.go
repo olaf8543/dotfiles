@@ -472,10 +472,7 @@ func (b *Bridge) senderFor(ctx context.Context, conversationID string) (threadSe
 // conversation returns a thread from cache, fetching it if the front end asked
 // about one that predates the cached window.
 func (b *Bridge) conversation(ctx context.Context, conversationID string) (*gmproto.Conversation, error) {
-	b.mu.RLock()
-	cached, ok := b.conversations[conversationID]
-	b.mu.RUnlock()
-	if ok {
+	if cached := b.cachedConversation(conversationID); cached != nil {
 		return cached, nil
 	}
 	fetched, err := b.client.GetConversation(ctx, conversationID)
@@ -508,6 +505,19 @@ func (b *Bridge) publishMessage(msg *gmproto.Message) {
 	converted := b.describeMessage(msg)
 	b.rememberMessages([]Message{converted})
 	b.hub.Publish(Event{Event: "message", Message: &converted})
+}
+
+// publishTyping tells the panel that somebody in a thread is typing.
+//
+// Nothing is written through to the store, unlike a message: the notice says
+// what a person is doing this moment, so one restored from the database on the
+// way up would claim they are still at it.
+func (b *Bridge) publishTyping(evt *gmproto.TypingData) {
+	typing := typingFrom(b.cachedConversation(evt.GetConversationID()), evt, b.selfParticipants())
+	if typing == nil {
+		return
+	}
+	b.hub.Publish(Event{Event: "typing", Typing: typing})
 }
 
 // rememberConversations and rememberMessages write through to the store.
@@ -562,6 +572,15 @@ func (b *Bridge) fetchAvatarsInBackground(ctx context.Context, convs []*gmproto.
 		return
 	}
 	go b.refreshAvatars(context.WithoutCancel(ctx), convs)
+}
+
+// cachedConversation is the thread the daemon is already holding, or nil for
+// one it has not read. Deliberately no fetch: this is called from libgm's own
+// event goroutine, which must not wait on a round trip through the phone.
+func (b *Bridge) cachedConversation(conversationID string) *gmproto.Conversation {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.conversations[conversationID]
 }
 
 func (b *Bridge) storeConversation(conv *gmproto.Conversation) {
@@ -636,6 +655,8 @@ func (b *Bridge) handleEvent(rawEvt any) {
 		b.rememberAttachments([]*gmproto.Message{evt.Message})
 		b.publishMessage(evt.Message)
 		b.fetchImagesInBackground(context.Background(), []*gmproto.Message{evt.Message})
+	case *gmproto.TypingData:
+		b.publishTyping(evt)
 	case *gmproto.Settings:
 		b.storeSIMs(evt.GetSIMCards())
 	case *events.AuthTokenRefreshed:

@@ -15,6 +15,11 @@ Item {
     required property Brightness.Monitor monitor
     required property ScreenState screenState
 
+    // Whether to show the equaliser instead of the volume and brightness
+    // sliders. Comes from the wrapper, which latches it across the panel's exit
+    // so the faces never swap mid-animation.
+    required property bool equaliser
+
     required property real volume
     required property bool muted
     required property real sourceVolume
@@ -32,30 +37,34 @@ Item {
         spacing: Tokens.spacing.medium
 
         // Speaker volume
-        CustomMouseArea {
-            function onWheel(event: WheelEvent) {
-                if (event.angleDelta.y > 0)
-                    Audio.incrementVolume();
-                else if (event.angleDelta.y < 0)
-                    Audio.decrementVolume();
-            }
+        WrappedLoader {
+            shouldBeActive: !root.equaliser
 
-            implicitWidth: Tokens.sizes.osd.sliderWidth
-            implicitHeight: Tokens.sizes.osd.sliderHeight
+            sourceComponent: CustomMouseArea {
+                function onWheel(event: WheelEvent) {
+                    if (event.angleDelta.y > 0)
+                        Audio.incrementVolume();
+                    else if (event.angleDelta.y < 0)
+                        Audio.decrementVolume();
+                }
 
-            FilledSlider {
-                anchors.fill: parent
+                implicitWidth: Tokens.sizes.osd.sliderWidth
+                implicitHeight: Tokens.sizes.osd.sliderHeight
 
-                icon: Icons.getVolumeIcon(value, root.muted)
-                value: root.volume
-                to: GlobalConfig.services.maxVolume
-                onMoved: Audio.setVolume(value)
+                FilledSlider {
+                    anchors.fill: parent
+
+                    icon: Icons.getVolumeIcon(value, root.muted)
+                    value: root.volume
+                    to: GlobalConfig.services.maxVolume
+                    onMoved: Audio.setVolume(value)
+                }
             }
         }
 
         // Microphone volume
         WrappedLoader {
-            shouldBeActive: Config.osd.enableMicrophone && (!Config.osd.enableBrightness || !root.screenState.session)
+            shouldBeActive: Config.osd.enableMicrophone && !root.equaliser && (!Config.osd.enableBrightness || !root.screenState.session)
 
             sourceComponent: CustomMouseArea {
                 function onWheel(event: WheelEvent) {
@@ -81,7 +90,7 @@ Item {
 
         // Brightness
         WrappedLoader {
-            shouldBeActive: Config.osd.enableBrightness
+            shouldBeActive: Config.osd.enableBrightness && !root.equaliser
 
             sourceComponent: CustomMouseArea {
                 function onWheel(event: WheelEvent) {
@@ -103,6 +112,37 @@ Item {
                     icon: `brightness_${(Math.round(value * 6) + 1)}`
                     value: root.brightness
                     onMoved: root.monitor?.setBrightness(value)
+                }
+            }
+        }
+
+        // Equaliser
+        Loader {
+            id: equaliser
+
+            readonly property bool shouldBeActive: root.equaliser
+
+            asynchronous: true
+            Layout.preferredWidth: shouldBeActive ? implicitWidth : 0
+            Layout.preferredHeight: shouldBeActive ? implicitHeight : 0
+            opacity: shouldBeActive ? 1 : 0
+            active: opacity > 0
+            visible: active
+            focus: shouldBeActive
+
+            sourceComponent: EqualiserSliders {
+                screenState: root.screenState
+            }
+
+            Behavior on Layout.preferredHeight {
+                Anim {
+                    type: Anim.Emphasized
+                }
+            }
+
+            Behavior on opacity {
+                Anim {
+                    type: Anim.DefaultEffects
                 }
             }
         }

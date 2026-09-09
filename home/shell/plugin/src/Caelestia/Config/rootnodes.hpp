@@ -15,6 +15,7 @@
 #include "launcherconfig.hpp"
 #include "lockconfig.hpp"
 #include "nexusconfig.hpp"
+#include "omarchyconfig.hpp"
 #include "notifsconfig.hpp"
 #include "osdconfig.hpp"
 #include "serviceconfig.hpp"
@@ -41,6 +42,7 @@ class ConfigRoot : public settings::RootNode {
     CONFIG_SUBOBJECT(LockConfig, lock)
     CONFIG_SUBOBJECT(NexusConfig, nexus)
     CONFIG_SUBOBJECT(NotifsConfig, notifs)
+    CONFIG_SUBOBJECT(OmarchyConfig, omarchy)
     CONFIG_SUBOBJECT(OsdConfig, osd)
     CONFIG_SUBOBJECT(ServiceConfig, services)
     CONFIG_SUBOBJECT(SessionConfig, session)

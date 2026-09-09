@@ -18,7 +18,7 @@ Item {
     // Wide enough for a name and a time beside it in the list, and for a
     // sentence to sit in a bubble without wrapping every few words; narrow
     // enough that the screen it covers stays usable.
-    readonly property int panelWidth: Math.min(560, screen.width - Tokens.padding.extraExtraLarge * 2)
+    readonly property int panelWidth: Math.min(Config.omarchy.messages.panelWidth, screen.width - Tokens.padding.extraExtraLarge * 2)
 
     property real offsetScale: shouldBeActive ? 0 : 1
 

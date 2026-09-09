@@ -97,7 +97,7 @@ CustomMouseArea {
     onContainsMouseChanged: {
         if (!containsMouse) {
             // Only hide if not activated by shortcut
-            if (!osdShortcutActive) {
+            if (!osdShortcutActive && !screenState.osdEqualiser) {
                 screenState.osd = false;
                 root.panels.osd.hovered = false;
             }
@@ -154,7 +154,7 @@ CustomMouseArea {
             // The OSD and the quick toggles open from the strips the panel now
             // covers, so one already up gets out of its way rather than being
             // left drawn across it. A shortcut put either there deliberately.
-            if (!osdShortcutActive) {
+            if (!osdShortcutActive && !screenState.osdEqualiser) {
                 screenState.osd = false;
                 root.panels.osd.hovered = false;
             }
@@ -169,7 +169,7 @@ CustomMouseArea {
             const showOsd = inRightPanel(panels.osdWrapper, x, y);
 
             // Always update visibility based on hover if not in shortcut mode
-            if (!osdShortcutActive) {
+            if (!osdShortcutActive && !screenState.osdEqualiser) {
                 screenState.osd = showOsd;
                 root.panels.osd.hovered = showOsd;
             } else if (showOsd) {
@@ -204,7 +204,7 @@ CustomMouseArea {
             const showOsd = outOfSidebar && inRightPanel(panels.osdWrapper, x, y);
 
             // Always update visibility based on hover if not in shortcut mode
-            if (!osdShortcutActive) {
+            if (!osdShortcutActive && !screenState.osdEqualiser) {
                 screenState.osd = showOsd;
                 root.panels.osd.hovered = showOsd;
             } else if (showOsd) {
@@ -320,7 +320,10 @@ CustomMouseArea {
                 if (!inDashboardArea) {
                     root.screenState.dashboard = false;
                 }
-                if (!inOsdArea) {
+                // The equaliser is exempt: it is opened from the keyboard and
+                // the pointer is usually nowhere near the OSD strip, so this
+                // would shut it the moment the launcher closes.
+                if (!inOsdArea && !root.screenState.osdEqualiser) {
                     root.screenState.osd = false;
                     root.panels.osd.hovered = false;
                 }

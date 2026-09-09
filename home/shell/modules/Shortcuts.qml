@@ -125,6 +125,22 @@ Scope {
                 // does not (see ScreenState.dashboardKeyboard).
                 if (drawer === "dashboard")
                     screenState.dashboardKeyboard = !screenState.dashboard;
+                // The equaliser is a face of the OSD rather than a drawer of
+                // its own, so asking for it has to open the OSD with it. On
+                // the way out the OSD goes first: the face latch in
+                // modules/osd/Wrapper.qml only holds while the panel is no
+                // longer active, and without that order the sliders swap back
+                // to volume halfway through the exit animation.
+                if (drawer === "osdEqualiser") {
+                    if (screenState.osdEqualiser) {
+                        screenState.osd = false;
+                        screenState.osdEqualiser = false;
+                    } else {
+                        screenState.osdEqualiser = true;
+                        screenState.osd = true;
+                    }
+                    return;
+                }
                 screenState[drawer] = !screenState[drawer];
             } else {
                 console.warn(lc, `Drawer "${drawer}" does not exist`);

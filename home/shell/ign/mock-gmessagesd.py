@@ -25,6 +25,22 @@ one thread. What it is for: a message arriving in the thread already on screen
 is the case that repaints a thread view, and walking the list reaches it once
 every few minutes. Example: "conv-0".
 
+Set MOCK_TYPING_SECONDS to have somebody type. It is the quiet gap before each
+bout rather than the period of one, so a bout comes round every
+MOCK_TYPING_SECONDS + MOCK_TYPING_HOLD_SECONDS, and they keep typing for the
+hold (4 seconds by default) before stopping. Nothing the panel asks for
+produces a typing notice, so this is the only way to reach the indicator. The
+group thread gets two people typing at once, which is the case that has to name
+them; MOCK_TYPING_UNNAMED blanks the second name, which is the mixed case the
+wording has to count rather than name.
+
+MOCK_TYPING_THREAD pins every notice to one thread id, the way
+MOCK_INCOMING_THREAD does: which thread is open decides what is exercised, a
+bubble above the reply box or a row in the list.
+
+Set MOCK_TYPING_NEVER_STOPS to drop the stop notice, which is what the phone
+usually does: the panel has to lapse the notice on its own clock instead.
+
 Set MOCK_REJECT_SESSION to start with the session Google has rejected, which
 is the state the real daemon reaches whenever the browser rotates its cookies.
 Every command answers with Google's own 401 until a `reauth` arrives, which is
@@ -177,6 +193,12 @@ def media_file(media_id, spec):
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(f"mock attachment: {name}\n")
     return path
+
+
+# TYPING_REPEAT_SECONDS is how often a start is re-sent while somebody keeps
+# typing. Comfortably inside the window the panel lapses a notice after, so a
+# person who is still typing does not flicker.
+TYPING_REPEAT_SECONDS = 5
 
 
 def build_threads(now, account="google", specs=None):
@@ -513,6 +535,11 @@ class Mock:
             arrival += 1
             account, threads = inboxes[arrival % len(inboxes)]
             thread = self.named_thread(only_thread) or threads[arrival % len(threads)]
+            # Typed for a moment first, the way a real message arrives, which
+            # is what exercises the indicator giving way to the bubble.
+            self.type_in(thread, True)
+            time.sleep(min(2, seconds / 2))
+            self.type_in(thread, False)
             self.write({"event": "message",
                         "message": self.incoming(thread, arrival, thread["account"])})
             self.write({"event": "conversation", "conversation": thread})
@@ -554,6 +581,81 @@ class Mock:
         thread["latestMessageId"] = message["id"]
         return message
 
+    def push_typing(self, seconds, hold, only_thread="", never_stops=False,
+                    unnamed=False):
+        """Have somebody start typing every `seconds` and stop `hold` later.
+
+        The start is re-sent every TYPING_REPEAT_SECONDS for as long as they
+        are typing, because that is what the phone does and what the panel is
+        built around: a notice lapses on the panel's own clock, so one start
+        and then silence means the indicator goes down mid-sentence.
+
+        Args:
+            seconds: the quiet gap before each bout, so a bout comes round
+                every `seconds` + `hold`.
+            hold: how long they type for, before the stop notice.
+            only_thread: a thread id every notice lands in, or "" to walk the
+                list, which reaches a thread that is not on screen as well as
+                the one that is. Pointing this and MOCK_INCOMING_THREAD at one
+                thread has them share it, and an arriving message's own stop
+                notice will cut a bout short.
+            never_stops: send the one start and then go quiet, which is the
+                phone dropping off mid-sentence. Nothing withdraws the notice,
+                so the panel has to lapse it on its own clock -- watch the
+                indicator go down about fifteen seconds in.
+            unnamed: leave the second typist in a group nameless, which is the
+                mixed case the wording has to count rather than name.
+        """
+        arrival = 0
+        inboxes = list(self.threads_by_account.items())
+        while True:
+            time.sleep(seconds)
+            arrival += 1
+            _, threads = inboxes[arrival % len(inboxes)]
+            thread = self.named_thread(only_thread) or threads[arrival % len(threads)]
+            self.type_in(thread, True, unnamed)
+            if never_stops:
+                time.sleep(hold)
+                continue
+            # Counted against a deadline rather than in whole repeats: a hold
+            # shorter than one repeat still has to hold for the time it says.
+            until = time.monotonic() + hold
+            while True:
+                remaining = until - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(TYPING_REPEAT_SECONDS, remaining))
+                if time.monotonic() < until:
+                    self.type_in(thread, True, unnamed)
+            self.type_in(thread, False, unnamed)
+
+    def type_in(self, thread, typing, unnamed=False):
+        """Start or stop typing in a thread.
+
+        `unnamed` blanks the second name in a group, which is the mixed case:
+        Google names a typist only when the phone holds them as a contact, and
+        the panel then has to count somebody it cannot name.
+        """
+        for index, (participant, sender) in enumerate(self.typists(thread)):
+            self.write({"event": "typing", "typing": {
+                "account": thread["account"],
+                "conversationId": thread["id"],
+                "participant": participant,
+                "sender": "" if unnamed and index > 0 else sender,
+                "typing": typing,
+            }})
+
+    def typists(self, thread):
+        """Who is typing in a thread, as [(participant id, name)].
+
+        A group has two at once, which is the case the panel has to name and
+        count; a one-to-one thread has only the one person it could be.
+        """
+        if not thread.get("group"):
+            return [("11|+14125550188", "Alex Peternelj")]
+        return [("11|+14125550199", "Drew Lafferty"),
+                ("12|+14127063247", "Mady")]
+
     def push_photos(self):
         """Send the photos in a second, the way the real daemon does."""
         time.sleep(2)
@@ -585,6 +687,16 @@ def main():
         threading.Thread(
             target=mock.push_incoming,
             args=(incoming_seconds, os.environ.get("MOCK_INCOMING_THREAD", "")),
+            daemon=True).start()
+    typing_seconds = float(os.environ.get("MOCK_TYPING_SECONDS", 0))
+    if typing_seconds > 0:
+        threading.Thread(
+            target=mock.push_typing,
+            args=(typing_seconds,
+                  float(os.environ.get("MOCK_TYPING_HOLD_SECONDS", 4)),
+                  os.environ.get("MOCK_TYPING_THREAD", ""),
+                  os.environ.get("MOCK_TYPING_NEVER_STOPS", "") != "",
+                  os.environ.get("MOCK_TYPING_UNNAMED", "") != ""),
             daemon=True).start()
     for line in sys.stdin:
         line = line.strip()
