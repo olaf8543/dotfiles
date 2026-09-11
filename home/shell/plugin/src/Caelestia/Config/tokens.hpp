@@ -151,6 +151,7 @@ class LauncherTokens : public settings::ObjectNode {
     CONFIG_PROPERTY(int, itemHeight, 57)
     CONFIG_PROPERTY(int, wallpaperWidth, 280)
     CONFIG_PROPERTY(int, wallpaperHeight, 200)
+    CONFIG_PROPERTY(int, schemeWidth, 390)
 };
 
 class NotifsTokens : public settings::ObjectNode {

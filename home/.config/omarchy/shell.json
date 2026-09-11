@@ -84,6 +84,7 @@
   "plugins": [],
   "disabledPlugins": [
     "omarchy.notifications",
-    "omarchy.osd"
+    "omarchy.osd",
+    "omarchy.lock"
   ]
 }

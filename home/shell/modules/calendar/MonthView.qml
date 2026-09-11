@@ -9,8 +9,7 @@ import qs.components
 import qs.components.controls
 import qs.services
 
-// The month: its own nav row, ISO week numbers down the left, then the seven
-// day columns.
+// The month: its own nav row, then the seven day columns.
 //
 // Always six rows whatever the month, so walking through the year never
 // changes the panel's height under the pointer. The cursor is one shape that
@@ -45,7 +44,6 @@ ColumnLayout {
     property Item cursorCell
 
     readonly property int cellSize: 38
-    readonly property int weekColumnWidth: 22
 
     signal dayPicked(key: string)
     signal dayOpened(key: string)
@@ -114,28 +112,6 @@ ColumnLayout {
         Layout.alignment: Qt.AlignHCenter
         spacing: 0
 
-        // The week-number heading doubles as the week-start toggle, and is the
-        // one control here whose meaning is not self-evident.
-        StyledRect {
-            Layout.preferredWidth: root.weekColumnWidth
-            Layout.preferredHeight: root.cellSize / 2
-
-            color: "transparent"
-            radius: Tokens.rounding.full
-
-            StateLayer {
-                radius: parent.radius
-                onClicked: CalendarData.toggleWeekStart()
-            }
-
-            StyledText {
-                anchors.centerIn: parent
-                text: qsTr("W")
-                font: Tokens.font.label.small
-                color: Colours.palette.m3outline
-            }
-        }
-
         Repeater {
             model: root.weekdays
 
@@ -151,167 +127,144 @@ ColumnLayout {
         }
     }
 
-    RowLayout {
+    // The grid sits in a holder so the cursor mark can be a sibling of it
+    // rather than a child: a GridLayout lays out every child it has, and a
+    // travelling shape is not a cell.
+    Item {
         Layout.alignment: Qt.AlignHCenter
-        spacing: 0
 
-        ColumnLayout {
-            spacing: 0
+        implicitWidth: grid.implicitWidth
+        implicitHeight: grid.implicitHeight
 
-            Repeater {
-                model: root.weeks
+        // Wheeling over the month steps it, the same gesture the
+        // dashboard's calendar card answers to. It sits behind the cells,
+        // which hand the wheel down to it (see the cell's StateLayer).
+        CustomMouseArea {
+            function onWheel(event: WheelEvent): void {
+                root.monthStepped(event.angleDelta.y > 0 ? -1 : 1);
+            }
 
-                delegate: StyledText {
-                    required property var modelData
+            anchors.fill: parent
+        }
 
-                    Layout.preferredWidth: root.weekColumnWidth
-                    Layout.preferredHeight: root.cellSize
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    text: modelData.week
-                    font: Tokens.font.label.small
-                    color: Colours.palette.m3outlineVariant
+        MaterialShape {
+            readonly property Item cell: root.cursorCell
+
+            x: cell ? grid.x + cell.x + (cell.width - implicitSize) / 2 : 0
+            y: cell ? grid.y + cell.y + (cell.height - implicitSize) / 2 : 0
+
+            implicitSize: root.cellSize - Tokens.padding.extraSmall
+            shape: MaterialShape.Sunny
+            opacity: cell ? 1 : 0
+            color: root.focused ? Colours.palette.m3primary : Colours.palette.m3secondaryContainer
+
+            Behavior on x {
+                Anim {
+                    type: Anim.DefaultSpatial
                 }
+            }
+
+            Behavior on y {
+                Anim {
+                    type: Anim.DefaultSpatial
+                }
+            }
+
+            Behavior on color {
+                CAnim {}
             }
         }
 
-        // The grid sits in a holder so the cursor mark can be a sibling of it
-        // rather than a child: a GridLayout lays out every child it has, and a
-        // travelling shape is not a cell.
-        Item {
-            implicitWidth: grid.implicitWidth
-            implicitHeight: grid.implicitHeight
+        GridLayout {
+            id: grid
 
-            // Wheeling over the month steps it, the same gesture the
-            // dashboard's calendar card answers to. It sits behind the cells,
-            // which hand the wheel down to it (see the cell's StateLayer).
-            CustomMouseArea {
-                function onWheel(event: WheelEvent): void {
-                    root.monthStepped(event.angleDelta.y > 0 ? -1 : 1);
-                }
+            anchors.fill: parent
 
-                anchors.fill: parent
-            }
+            columns: 7
+            rowSpacing: 0
+            columnSpacing: 0
 
-            MaterialShape {
-                readonly property Item cell: root.cursorCell
+            Repeater {
+                model: root.days
 
-                x: cell ? grid.x + cell.x + (cell.width - implicitSize) / 2 : 0
-                y: cell ? grid.y + cell.y + (cell.height - implicitSize) / 2 : 0
+                delegate: StyledRect {
+                    id: cell
 
-                implicitSize: root.cellSize - Tokens.padding.extraSmall
-                shape: MaterialShape.Sunny
-                opacity: cell ? 1 : 0
-                color: root.focused ? Colours.palette.m3primary : Colours.palette.m3secondaryContainer
+                    required property var modelData
 
-                Behavior on x {
-                    Anim {
-                        type: Anim.DefaultSpatial
+                    readonly property bool onCursor: modelData.key === root.cursorKey
+
+                    readonly property color ink: {
+                        if (onCursor)
+                            return root.focused ? Colours.palette.m3onPrimary : Colours.palette.m3onSecondaryContainer;
+                        if (modelData.today)
+                            return Colours.palette.m3primary;
+                        if (!modelData.inMonth)
+                            return Colours.palette.m3outline;
+                        return modelData.weekend ? Colours.palette.m3tertiary : Colours.palette.m3onSurface;
                     }
-                }
 
-                Behavior on y {
-                    Anim {
-                        type: Anim.DefaultSpatial
+                    Layout.preferredWidth: root.cellSize
+                    Layout.preferredHeight: root.cellSize
+
+                    color: "transparent"
+                    radius: Tokens.rounding.full
+
+                    // Today is a ring the cursor can sit inside, so the two
+                    // marks never have to compete for the same cell.
+                    border.width: modelData.today && !onCursor ? 1 : 0
+                    border.color: Colours.palette.m3primary
+
+                    onOnCursorChanged: if (onCursor)
+                        root.cursorCell = cell
+
+                    Component.onCompleted: if (onCursor)
+                        root.cursorCell = cell
+
+                    StateLayer {
+                        radius: parent.radius
+                        onClicked: root.dayPicked(cell.modelData.key)
+                        onDoubleClicked: root.dayOpened(cell.modelData.key)
+                        // A MouseArea accepts wheel events whether or not
+                        // it does anything with them, and the month
+                        // stepper behind the grid needs them.
+                        onWheel: event => event.accepted = false
                     }
-                }
 
-                Behavior on color {
-                    CAnim {}
-                }
-            }
+                    StyledText {
+                        id: dayNumber
 
-            GridLayout {
-                id: grid
+                        anchors.centerIn: parent
+                        // Lifted just enough to clear the dots, and only on
+                        // days that have any, so an empty month does not
+                        // shift under the eye.
+                        anchors.verticalCenterOffset: cell.modelData.hasEvent ? -2 : 0
+                        text: cell.modelData.day
+                        font: Tokens.font.body.small
+                        color: cell.ink
+                    }
 
-                anchors.fill: parent
+                    Row {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: dayNumber.bottom
+                        anchors.topMargin: 1
+                        spacing: 2
 
-                columns: 7
-                rowSpacing: 0
-                columnSpacing: 0
+                        Repeater {
+                            model: cell.modelData.dots
 
-                Repeater {
-                    model: root.days
+                            delegate: StyledRect {
+                                required property string modelData
 
-                    delegate: StyledRect {
-                        id: cell
-
-                        required property var modelData
-
-                        readonly property bool onCursor: modelData.key === root.cursorKey
-
-                        readonly property color ink: {
-                            if (onCursor)
-                                return root.focused ? Colours.palette.m3onPrimary : Colours.palette.m3onSecondaryContainer;
-                            if (modelData.today)
-                                return Colours.palette.m3primary;
-                            if (!modelData.inMonth)
-                                return Colours.palette.m3outline;
-                            return modelData.weekend ? Colours.palette.m3tertiary : Colours.palette.m3onSurface;
-                        }
-
-                        Layout.preferredWidth: root.cellSize
-                        Layout.preferredHeight: root.cellSize
-
-                        color: "transparent"
-                        radius: Tokens.rounding.full
-
-                        // Today is a ring the cursor can sit inside, so the two
-                        // marks never have to compete for the same cell.
-                        border.width: modelData.today && !onCursor ? 1 : 0
-                        border.color: Colours.palette.m3primary
-
-                        onOnCursorChanged: if (onCursor)
-                            root.cursorCell = cell
-
-                        Component.onCompleted: if (onCursor)
-                            root.cursorCell = cell
-
-                        StateLayer {
-                            radius: parent.radius
-                            onClicked: root.dayPicked(cell.modelData.key)
-                            onDoubleClicked: root.dayOpened(cell.modelData.key)
-                            // A MouseArea accepts wheel events whether or not
-                            // it does anything with them, and the month
-                            // stepper behind the grid needs them.
-                            onWheel: event => event.accepted = false
-                        }
-
-                        StyledText {
-                            id: dayNumber
-
-                            anchors.centerIn: parent
-                            // Lifted just enough to clear the dots, and only on
-                            // days that have any, so an empty month does not
-                            // shift under the eye.
-                            anchors.verticalCenterOffset: cell.modelData.hasEvent ? -2 : 0
-                            text: cell.modelData.day
-                            font: Tokens.font.body.small
-                            color: cell.ink
-                        }
-
-                        Row {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            anchors.top: dayNumber.bottom
-                            anchors.topMargin: 1
-                            spacing: 2
-
-                            Repeater {
-                                model: cell.modelData.dots
-
-                                delegate: StyledRect {
-                                    required property string modelData
-
-                                    implicitWidth: 4
-                                    implicitHeight: 4
-                                    radius: Tokens.rounding.full
-                                    // The dot carries the calendar's own
-                                    // colour, which is data rather than theme
-                                    // -- except under the cursor, where it
-                                    // would fight the mark it sits on.
-                                    color: cell.onCursor ? cell.ink : modelData
-                                    opacity: cell.modelData.inMonth ? 1 : 0.4
-                                }
+                                implicitWidth: 4
+                                implicitHeight: 4
+                                radius: Tokens.rounding.full
+                                // The dot carries the calendar's own
+                                // colour, which is data rather than theme
+                                // -- except under the cursor, where it
+                                // would fight the mark it sits on.
+                                color: cell.onCursor ? cell.ink : modelData
+                                opacity: cell.modelData.inMonth ? 1 : 0.4
                             }
                         }
                     }

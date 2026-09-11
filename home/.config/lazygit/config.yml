@@ -1,0 +1,11 @@
+# lazygit has no editor setting of its own by default, so it guesses one from
+# $EDITOR. Omarchy sets EDITOR to `omarchy-launch-editor --inline`, which
+# matches none of lazygit's presets, and the fallback it lands on is vim.
+# Naming the preset skips the guess.
+#
+# nvim-remote rather than nvim: <leader>lg runs lazygit inside an nvim terminal,
+# where $NVIM is set, and this preset opens the file in that nvim instead of
+# nesting a second one inside the lazygit float. With $NVIM unset it runs plain
+# nvim, so launching lazygit from a shell behaves the same either way.
+os:
+  editPreset: nvim-remote

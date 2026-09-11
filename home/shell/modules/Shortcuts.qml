@@ -117,7 +117,7 @@ Scope {
     IpcHandler {
         function toggle(drawer: string): void {
             if (list().split("\n").includes(drawer)) {
-                if (root.hasFullscreen && ["launcher", "session", "dashboard", "tasks", "messages", "calendar"].includes(drawer))
+                if (root.hasFullscreen && ["launcher", "menu", "session", "dashboard", "tasks", "messages", "calendar"].includes(drawer))
                     return;
                 const screenState = ShellState.forActive();
                 // A dashboard asked for by name is a deliberate open, so it

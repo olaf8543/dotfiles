@@ -15,13 +15,13 @@ bolt
 brightnessctl
 btop
 btrfs-progs
+calf
 chromium
 clang
 cliamp
 cups
-cups-browsed
 cups-filters
-cups-pdf
+cups-pk-helper
 ddcutil
 dnsmasq
 docker
@@ -71,6 +71,7 @@ inetutils
 inotify-tools
 inxi
 jq
+kdeconnect
 kdenlive
 kernel-modules-hook
 kid3
@@ -88,10 +89,12 @@ linux
 linux-firmware
 llvm
 localsend
+lsp-plugins-lv2
 lua51
 luarocks
 man-db
 mariadb-libs
+mda.lv2
 mediainfo
 mise-bin
 mkinitcpio
@@ -148,9 +151,11 @@ sudo
 sushi
 swtpm
 system-config-printer
+tailscale
 tensaku
 tesseract
 tesseract-data-eng
+thunar
 tldr
 tmux
 tobi-try
@@ -177,6 +182,7 @@ wireplumber
 wl-clipboard
 woff2-font-awesome
 wtype
+x42-plugins
 xdg-desktop-portal-gtk
 xdg-desktop-portal-hyprland
 xdg-terminal-exec
@@ -185,6 +191,7 @@ yaru-icon-theme
 yay
 yazi
 yt-dlp
+zam-plugins-lv2
 zbar
 zoxide
 zram-generator

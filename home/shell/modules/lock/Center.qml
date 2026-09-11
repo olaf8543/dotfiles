@@ -32,15 +32,13 @@ ColumnLayout {
         font: Tokens.font.title.builders.medium.weight(Font.DemiBold).build()
     }
 
-    ProfilePic {
+    // No ProfilePic here. It wanted ~/.face, which does not exist, and the
+    // space it held goes to the clock instead. Its margins move onto the
+    // password input so the date does not crowd the field.
+    PasswordInput {
         Layout.alignment: Qt.AlignHCenter
         Layout.topMargin: Tokens.spacing.extraExtraLarge * root.centerScale
         Layout.bottomMargin: Tokens.spacing.extraLarge * root.centerScale
-        centerWidth: root.centerWidth
-    }
-
-    PasswordInput {
-        Layout.alignment: Qt.AlignHCenter
         centerScale: Math.max(0.8, root.centerScale)
         centerWidth: root.centerWidth
         lock: root.lock

@@ -2,10 +2,13 @@ android-messages-desktop-bin
 bpm-tools
 caelestia-shell
 clipse
+easyeffects-git
+glassy-music-nankill-git
 google-cloud-cli
 kanata
 nordzy-hyprcursors
+pear-desktop
 rose-pine-hyprcursor
+slack-desktop
 vesktop
-ytmdesktop
 zen-browser-bin

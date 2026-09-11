@@ -65,6 +65,7 @@ StyledWindow {
 
     onHasFullscreenChanged: {
         screenState.launcher = false;
+        screenState.menu = false;
         screenState.session = false;
         screenState.dashboard = false;
         screenState.tasks = false;
@@ -76,7 +77,7 @@ StyledWindow {
     name: "drawers"
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: (fsTransitionProg > 0 && contentItem.Config.general.showOverFullscreen) || (hasSpecialWorkspace && hasFullscreenOnNormalWs) ? WlrLayer.Overlay : WlrLayer.Top
-    WlrLayershell.keyboardFocus: screenState.launcher || screenState.session || screenState.tasks || screenState.messages || screenState.calendar || screenState.osdEqualiser || dashboardHasKeyboard ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: screenState.launcher || screenState.menu || screenState.session || screenState.tasks || screenState.messages || screenState.calendar || screenState.osdEqualiser || dashboardHasKeyboard ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
     mask: hasFullscreen ? emptyRegion : regions
 
@@ -125,6 +126,8 @@ StyledWindow {
             const conf = root.contentItem.Config;
             if ((s.launcher && conf.launcher.enabled) || (s.session && conf.session.enabled) || (s.sidebar && conf.sidebar.enabled))
                 return true;
+            if (s.menu)
+                return true;
             if (s.tasks || s.messages || s.calendar)
                 return true;
             if (!conf.dashboard.showOnHover && s.dashboard && conf.dashboard.enabled)
@@ -143,6 +146,7 @@ StyledWindow {
         windows: [root]
         onCleared: {
             root.screenState.launcher = false;
+            root.screenState.menu = false;
             root.screenState.session = false;
             root.screenState.sidebar = false;
             root.screenState.dashboard = false;
@@ -226,6 +230,13 @@ StyledWindow {
             id: launcherBg
 
             panel: panels.launcher
+            deformAmount: 0.1
+        }
+
+        PanelBg {
+            id: menuBg
+
+            panel: panels.menu
             deformAmount: 0.1
         }
 
@@ -337,6 +348,9 @@ StyledWindow {
             }
             launcher.transform: Matrix4x4 {
                 matrix: launcherBg.deformMatrix
+            }
+            menu.transform: Matrix4x4 {
+                matrix: menuBg.deformMatrix
             }
             tasks.transform: Matrix4x4 {
                 matrix: tasksBg.deformMatrix

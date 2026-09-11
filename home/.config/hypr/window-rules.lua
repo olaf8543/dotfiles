@@ -80,3 +80,60 @@ o.window("^(Backoffice)$", {
     name = "pos-back-of-house",
     workspace = pos_workspace,
 })
+
+
+-- ---------------------------------------------------------------------------
+-- Caelestia look'n'feel
+--
+-- Ported from caelestia's hypr/hyprland/rules.lua. Appearance only: nothing
+-- here floats, sizes, or moves a window that Omarchy did not already, and no
+-- workspace assignment came across.
+-- ---------------------------------------------------------------------------
+
+-- Caelestia's flat 95% window opacity, in place of Omarchy's 0.985 active /
+-- 0.96 inactive pair. Omarchy tags every window `default-opacity` and lets
+-- apps.lua drop the tag, so reusing the tag keeps its opt-out list intact.
+o.window({ tag = "default-opacity", fullscreen = false }, { opacity = "0.95" })
+
+-- A fullscreen window is the content, so it gets no transparency. Omarchy's
+-- rule does not exclude fullscreen, so this has to put it back to opaque.
+o.window({ fullscreen = true }, { opacity = "1" })
+
+-- Apps whose own colours are the point: text, pixels, and video frames all
+-- lie when something else shows through them.
+for _, class in ipairs({
+    "foot",                          -- Terminal
+    "org.quickshell",                -- Quickshell
+    "feh|imv|swappy",                -- Image viewers
+    "krita|gimp|inkscape|darktable", -- Image editors
+    "resolve|kdenlive|shotcut",      -- Video editors
+    "blender|godot",                 -- 3D editors
+}) do
+    o.window(class, { opaque = true })
+end
+
+-- XWayland popups (menus, tooltips) are windows as far as Hyprland is
+-- concerned, so they pick up window shadow, dim, and blur. Caelestia also
+-- clamps their corner radius; at the 5px rounding this config keeps, there is
+-- nothing to clamp, so they just inherit it.
+for _, match in ipairs({
+    { xwayland = true, title = "win[0-9]+" },
+    { xwayland = true, title = "", class = "", initial_title = "", initial_class = "" },
+}) do
+    o.window(match, {
+        opaque = true,
+        no_dim = true,
+        no_shadow = true,
+        no_blur = true,
+    })
+end
+
+-- Caelestia-shell's own surfaces. The bar's exclusion shim and the picker
+-- must not animate at all; the drawers fade rather than slide.
+hl.layer_rule({ match = { namespace = "caelestia-(border-exclusion|area-picker)" }, no_anim = true })
+hl.layer_rule({ match = { namespace = "caelestia-(drawers|background)" }, animation = "fade" })
+
+-- Transient overlays that should not slide in from an edge.
+hl.layer_rule({ match = { namespace = "hyprpicker" }, animation = "fade" })
+hl.layer_rule({ match = { namespace = "wayfreeze" }, animation = "fade" })
+hl.layer_rule({ match = { namespace = "logout_dialog" }, animation = "fade" })

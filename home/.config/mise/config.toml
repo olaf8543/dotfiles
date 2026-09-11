@@ -6,3 +6,6 @@ go = "latest"
 node = "latest"
 pi = "latest"
 python = "latest"
+
+[settings.upgrade]
+auto_prune = false

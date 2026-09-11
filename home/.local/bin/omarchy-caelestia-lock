@@ -1,0 +1,61 @@
+#!/bin/bash
+
+# Lock the session with caelestia-shell's lock screen instead of omarchy's.
+#
+# The omarchy.lock plugin is disabled in ~/.config/omarchy/shell.json, so
+# `omarchy-shell lock lock` reaches nothing. Everything else omarchy's
+# omarchy-system-lock does around the lock still applies, so it is kept here
+# verbatim and only the IPC call is repointed.
+
+set -euo pipefail
+
+SHELL_DIR="$HOME/shell"
+
+# A lock that quietly does nothing leaves the desktop open, so say so loudly.
+# The usual cause is caelestia-shell not running; start it with
+# ~/.local/bin/caelestia-shell-omarchy.
+request_lock() {
+  if qs -p "${SHELL_DIR}" ipc call lock lock > /dev/null 2>&1; then
+    return 0
+  fi
+
+  echo "omarchy-caelestia-lock: caelestia-shell did not take the lock" >&2
+  omarchy-notification-send -u critical -g 󰌾 \
+    "Screen did not lock" \
+    "caelestia-shell did not answer the lock request." > /dev/null 2>&1 || true
+  exit 1
+}
+
+reset_keyboard_layout() {
+  # The lock screen authenticates against whatever layout is active, so a
+  # non-default layout is an easy way to lock yourself out of your own password.
+  hyprctl switchxkblayout all 0 > /dev/null 2>&1 || true
+}
+
+lock_1password() {
+  if ! pgrep -x 1password > /dev/null; then
+    return 0
+  fi
+  if ! omarchy-cmd-present 1password; then
+    return 0
+  fi
+
+  # Use timeout because `1password --lock` can otherwise leave a full Electron
+  # helper tree running after each lock.
+  (
+    flock -n 9 || exit 0
+    timeout --kill-after=1s 3s 1password --lock > /dev/null 2>&1 || true
+  ) 9> "${XDG_RUNTIME_DIR:-/tmp}/omarchy-1password-lock.lock" &
+}
+
+stop_screensaver() {
+  pkill -x ttfx 2> /dev/null || true
+  # ttfx handles SIGTERM asynchronously, so keep its terminal alive until it exits.
+  timeout 1s pidwait -x ttfx 2> /dev/null || true
+  pkill -f '[o]rg.omarchy.screensaver' 2> /dev/null || true
+}
+
+request_lock
+reset_keyboard_layout
+lock_1password
+stop_screensaver

@@ -33,7 +33,7 @@ if status is-interactive
     #Most of these are done in my zshrc because its my system shell
     export DEBUGINFOD_URLS="https://debuginfod.archlinux.org"
     fish_add_path ~/scripts/
-    fish_add_path ~/.dotfiles/scripts/
+    fish_add_path ~/dotfiles/scripts/
 
     # fzf colors track the active Omarchy theme; the file is regenerated
     # from ~/.config/omarchy/themed/fzf.opts.tpl on every theme change.
@@ -48,7 +48,6 @@ end
 # Added by LM Studio CLI (lms)
 set -gx PATH $PATH /home/oh/.lmstudio/bin
 # End of LM Studio CLI section
-
 
 # Added by Antigravity CLI installer
 set -gx PATH "/home/oh/.local/bin" $PATH

@@ -18,6 +18,10 @@ Item {
     readonly property int padding: Tokens.padding.large
     readonly property int rounding: Tokens.rounding.extraLarge
 
+    // The wallpaper and theme modes are horizontal carousels, so left and right
+    // move them. Everywhere else those keys belong to the text caret.
+    readonly property bool carousel: list.showWallpapers || list.showSchemes
+
     implicitWidth: listWrapper.width + padding * 2
     implicitHeight: search.height + listWrapper.height + padding + search.anchors.bottomMargin
 
@@ -68,6 +72,9 @@ Item {
                         Wallpapers.previewColourLock = true;
                     Wallpapers.setWallpaper(currentItem.modelData.path);
                     root.screenState.launcher = false;
+                } else if (list.showSchemes) {
+                    Schemes.apply(currentItem.modelData, currentItem.picture);
+                    root.screenState.launcher = false;
                 } else if (text.startsWith(GlobalConfig.launcher.actionPrefix)) {
                     if (text.startsWith(`${GlobalConfig.launcher.actionPrefix}calc `))
                         currentItem.onClicked();
@@ -80,8 +87,37 @@ Item {
             }
         }
 
-        Keys.onUpPressed: list.currentList?.decrementCurrentIndex()
-        Keys.onDownPressed: list.currentList?.incrementCurrentIndex()
+        // In the theme carousel the two axes are different questions: left and
+        // right choose a theme, up and down walk that theme's own wallpapers.
+        Keys.onUpPressed: {
+            if (list.showSchemes)
+                list.currentList?.stepWallpaper(-1);
+            else
+                list.currentList?.decrementCurrentIndex();
+        }
+
+        Keys.onDownPressed: {
+            if (list.showSchemes)
+                list.currentList?.stepWallpaper(1);
+            else
+                list.currentList?.incrementCurrentIndex();
+        }
+
+        Keys.onLeftPressed: event => {
+            if (!root.carousel)
+                return;
+
+            list.currentList?.decrementCurrentIndex();
+            event.accepted = true;
+        }
+
+        Keys.onRightPressed: event => {
+            if (!root.carousel)
+                return;
+
+            list.currentList?.incrementCurrentIndex();
+            event.accepted = true;
+        }
 
         Keys.onEscapePressed: root.screenState.launcher = false
 
@@ -90,11 +126,23 @@ Item {
                 return;
 
             if (event.modifiers & Qt.ControlModifier) {
-                if (event.key === Qt.Key_J || event.key === Qt.Key_N) {
-                    list.currentList?.incrementCurrentIndex();
+                if (root.carousel && (event.key === Qt.Key_L || event.key === Qt.Key_H)) {
+                    if (event.key === Qt.Key_L)
+                        list.currentList?.incrementCurrentIndex();
+                    else
+                        list.currentList?.decrementCurrentIndex();
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_J || event.key === Qt.Key_N) {
+                    if (list.showSchemes)
+                        list.currentList?.stepWallpaper(1);
+                    else
+                        list.currentList?.incrementCurrentIndex();
                     event.accepted = true;
                 } else if (event.key === Qt.Key_K || event.key === Qt.Key_P) {
-                    list.currentList?.decrementCurrentIndex();
+                    if (list.showSchemes)
+                        list.currentList?.stepWallpaper(-1);
+                    else
+                        list.currentList?.decrementCurrentIndex();
                     event.accepted = true;
                 }
             } else if (event.key === Qt.Key_Tab) {
@@ -106,12 +154,20 @@ Item {
             }
         }
 
-        Component.onCompleted: forceActiveFocus()
+        Component.onCompleted: {
+            if (root.screenState.launcherQuery) {
+                text = root.screenState.launcherQuery;
+                root.screenState.launcherQuery = "";
+            }
+            forceActiveFocus();
+        }
 
         Connections {
             function onLauncherChanged(): void {
-                if (!root.screenState.launcher)
+                if (!root.screenState.launcher) {
                     search.text = "";
+                    root.screenState.launcherQuery = "";
+                }
             }
 
             function onSessionChanged(): void {

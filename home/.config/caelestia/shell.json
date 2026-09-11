@@ -123,13 +123,11 @@
             ]
         },
         "battery": {
-            "warnLevels": [
-            ]
+            "warnLevels": []
         },
         "idle": {
             "lockBeforeSleep": false,
-            "timeouts": [
-            ]
+            "timeouts": []
         }
     },
     "launcher": {
@@ -146,8 +144,14 @@
             },
             {
                 "command": [
-                    "omarchy-menu",
-                    "toggle"
+                    "qs",
+                    "-p",
+                    "/home/oh/shell",
+                    "ipc",
+                    "call",
+                    "menu",
+                    "toggle",
+                    "root"
                 ],
                 "description": "Open the omarchy menu",
                 "icon": "menu",
@@ -155,17 +159,21 @@
             },
             {
                 "command": [
-                    "omarchy-menu",
-                    "toggle",
+                    "autocomplete",
                     "theme"
                 ],
-                "description": "Change the omarchy theme",
+                "description": "Pick an omarchy theme",
                 "icon": "palette",
                 "name": "Theme"
             },
             {
                 "command": [
-                    "omarchy-menu",
+                    "qs",
+                    "-p",
+                    "/home/oh/shell",
+                    "ipc",
+                    "call",
+                    "menu",
                     "toggle",
                     "background"
                 ],
@@ -175,7 +183,12 @@
             },
             {
                 "command": [
-                    "omarchy-menu",
+                    "qs",
+                    "-p",
+                    "/home/oh/shell",
+                    "ipc",
+                    "call",
+                    "menu",
                     "toggle",
                     "capture"
                 ],
@@ -185,7 +198,12 @@
             },
             {
                 "command": [
-                    "omarchy-menu",
+                    "qs",
+                    "-p",
+                    "/home/oh/shell",
+                    "ipc",
+                    "call",
+                    "menu",
                     "toggle",
                     "system"
                 ],
@@ -224,7 +242,10 @@
         "vimKeybinds": true
     },
     "lock": {
-        "enabled": false
+        "enableFprint": false,
+        "enableHowdy": false,
+        "enabled": true,
+        "useWallpaper": true
     },
     "notifs": {
         "actionOnClick": true
@@ -238,6 +259,14 @@
             {
                 "from": "YouTube Music Desktop App",
                 "to": "YT Music"
+            },
+            {
+                "from": "nankill.xyz.glassymusic.mod",
+                "to": "Youtube Music"
+            },
+            {
+                "from": "Glassy Music",
+                "to": "Youtube Music"
             }
         ]
     },
@@ -245,9 +274,6 @@
         "commands": {
             "hibernate": [
                 "suspend"
-            ],
-            "logout": [
-                "omarchy-system-logout"
             ],
             "reboot": [
                 "omarchy-system-reboot"

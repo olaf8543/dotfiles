@@ -23,7 +23,7 @@ Item {
         y: -root.calcTopOff(hourMetrics)
         text: Time.hourStr
         color: Colours.palette.m3primary
-        font: Tokens.font.headline.builders.large.scale(7 * root.centerScale).width(30).build()
+        font: Tokens.font.headline.builders.large.scale(9 * root.centerScale).width(30).build()
 
         TextMetrics {
             id: hourMetrics
@@ -41,7 +41,7 @@ Item {
 
         text: Time.minuteStr
         color: Colours.palette.m3secondary
-        font: Tokens.font.headline.builders.large.scale((GlobalConfig.services.useTwelveHourClock ? 3.8 : 7) * root.centerScale).width(30).build()
+        font: Tokens.font.headline.builders.large.scale((GlobalConfig.services.useTwelveHourClock ? 4.9 : 9) * root.centerScale).width(30).build()
 
         TextMetrics {
             id: minuteMetrics
@@ -79,7 +79,7 @@ Item {
 
                 text: Time.amPmStr
                 color: Colours.palette.m3onSurface
-                font: Tokens.font.headline.builders.small.scale(2 * root.centerScale).width(30).build()
+                font: Tokens.font.headline.builders.small.scale(2.6 * root.centerScale).width(30).build()
 
                 TextMetrics {
                     id: amPmMetrics

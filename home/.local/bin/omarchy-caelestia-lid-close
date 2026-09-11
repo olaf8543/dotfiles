@@ -1,0 +1,24 @@
+#!/bin/bash
+
+# Lock with caelestia-shell and reconcile displays when the laptop lid closes.
+#
+# Ported from omarchy-system-lid-close, which calls omarchy-system-lock by bare
+# name. Hyprland-spawned processes see /usr/share/omarchy/bin ahead of
+# ~/.local/bin, so that call would reach omarchy's own script and the disabled
+# omarchy.lock plugin.
+
+set -uo pipefail
+
+# Locking here rather than waiting for PrepareForSleep is what keeps the lock
+# off the critical path. logind's delay inhibitor is a timer that expires
+# whether or not the session is secure, so starting the lock the moment the lid
+# closes gives Quickshell a head start before logind even decides to suspend.
+#
+# A docked lid close does not suspend (HandleLidSwitchDocked defaults to
+# ignore), so it must not lock either: that is clamshell mode, still in use on
+# the external display.
+if omarchy-hw-laptop-closed && ! omarchy-hw-external-monitors; then
+  "$HOME/.local/bin/omarchy-caelestia-lock" > /dev/null 2>&1 || true
+fi
+
+omarchy-hyprland-monitor-clamshell

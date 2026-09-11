@@ -58,7 +58,7 @@ o.bind("SUPER + SHIFT + K", "Move workspace to up monitor", hl.dsp.window.move({
 o.bind("SUPER + SHIFT + J", "Move workspace to down monitor", hl.dsp.window.move({ monitor = "d" }))
 
 -- Menus and bar. These two are swapped relative to the Omarchy defaults.
-o.bind("SUPER + SHIFT + SPACE", "Omarchy menu", "omarchy-menu toggle")
+-- SUPER+SHIFT+SPACE is bound further down, with the rest of the caelestia keys.
 o.bind_toggle("SUPER + ALT + SPACE", "Toggle top bar", "bar")
 o.bind("SUPER + SLASH", "Keybindings menu", "omarchy-menu-keybindings")
 
@@ -104,6 +104,7 @@ o.bind("SUPER + G", "Minimize window", hl.dsp.window.move({
 -- plugins are disabled in ~/.config/omarchy/shell.json, so the keys that
 -- talked to them now talk to the caelestia instance. Same keys, same effect.
 local caelestia_ipc = "qs -p " .. os.getenv("HOME") .. "/shell ipc call "
+local caelestia_lock = os.getenv("HOME") .. "/.local/bin/omarchy-caelestia-lock"
 
 hl.unbind("SUPER + comma")
 hl.unbind("SUPER + SHIFT + comma")
@@ -115,6 +116,12 @@ o.bind("SUPER + SHIFT + comma", "Dismiss all notifications", caelestia_ipc .. "n
 o.bind("SUPER + CTRL + comma", "Toggle silencing notifications", caelestia_ipc .. "notifs toggleDnd")
 o.bind("SUPER + ALT + comma", "Invoke last notification", caelestia_ipc .. "notifs invokeLast")
 o.bind("SUPER + SHIFT + ALT + comma", "Open notification history", caelestia_ipc .. "drawers toggle sidebar")
+
+-- The Omarchy menu, drawn by the caelestia shell instead of omarchy-shell's
+-- own plugin. Same tree, read from the same omarchy-menu.jsonc, so a route
+-- works here exactly as `omarchy-menu toggle <route>` does -- which still
+-- works too, and opens the omarchy-shell menu, if this one ever misbehaves.
+o.bind("SUPER + SHIFT + SPACE", "Omarchy menu", caelestia_ipc .. "menu toggle root")
 
 -- Hardware panels stay on SHIFT so CTRL is free for the notification binds
 -- above. Each opens the caelestia nexus page as a detached popout (Esc or
@@ -187,3 +194,19 @@ o.bind("SHIFT + XF86MonBrightnessUp", "Brightness maximum", caelestia_ipc .. "br
     { locked = true, repeating = true })
 o.bind("SHIFT + XF86MonBrightnessDown", "Brightness minimum", caelestia_ipc .. "brightness setFor eDP-1 1%",
     { locked = true, repeating = true })
+
+-- Lock screen. The omarchy.lock plugin is disabled in
+-- ~/.config/omarchy/shell.json and caelestia's lock takes the session instead,
+-- so both keys point at the wrapper that requests it. Absolute paths, not bare
+-- names: Hyprland spawns with /usr/share/omarchy/bin ahead of ~/.local/bin, so
+-- a bare "omarchy-system-lock" would find omarchy's own script and reach the
+-- plugin that is no longer loaded. (Anything started through a login shell,
+-- such as the omarchy idle service, does find the ~/.local/bin shadow.)
+--
+-- Replaces "Lock system" and the lid-close handler; the lid case still skips
+-- the lock while docked, and still reconciles clamshell state either way.
+hl.unbind("SUPER + CTRL + L")
+hl.unbind("switch:on:Lid Switch")
+o.bind("SUPER + CTRL + L", "Lock system", caelestia_lock)
+o.bind("switch:on:Lid Switch", nil, os.getenv("HOME") .. "/.local/bin/omarchy-caelestia-lid-close",
+    { locked = true })

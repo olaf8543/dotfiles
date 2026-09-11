@@ -18,11 +18,17 @@ Column {
     rightPadding: CUtils.clamp(padding - Config.border.thickness, 0, padding)
     spacing: Tokens.spacing.large
 
+    // Lock sits where upstream put logout, so it keeps the initial focus and
+    // Enter on an untouched drawer locks rather than ends the session. There is
+    // no session.icons.lock or session.commands.lock to read from: the config
+    // schema is C++ and carries only the four upstream verbs, so this one names
+    // its icon and command directly. omarchy-caelestia-lock is on the shell's
+    // PATH and also resets the keyboard layout and locks 1Password.
     SessionButton {
-        id: logout
+        id: lock
 
-        icon: Config.session.icons.logout
-        command: Config.session.commands.logout
+        icon: "lock"
+        command: ["omarchy-caelestia-lock"]
 
         KeyNavigation.down: shutdown
 
@@ -31,7 +37,7 @@ Column {
         Connections {
             function onLauncherChanged(): void {
                 if (!root.screenState.launcher)
-                    logout.forceActiveFocus();
+                    lock.forceActiveFocus();
             }
 
             target: root.screenState
@@ -44,7 +50,7 @@ Column {
         icon: Config.session.icons.shutdown
         command: Config.session.commands.shutdown
 
-        KeyNavigation.up: logout
+        KeyNavigation.up: lock
         KeyNavigation.down: hibernate
     }
 
@@ -72,9 +78,13 @@ Column {
 
         required property list<string> command
 
+        // Closing afterwards matters for lock: the other four take the session
+        // with them, but an unlocked screen would otherwise come back to a
+        // drawer still sitting open.
         function exec(): void {
             if (!SessionManager.exec(command))
                 Quickshell.execDetached(command);
+            root.screenState.session = false;
         }
 
         implicitWidth: Tokens.sizes.session.button

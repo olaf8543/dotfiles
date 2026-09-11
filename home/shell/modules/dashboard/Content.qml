@@ -7,6 +7,7 @@ import Quickshell.Widgets
 import Caelestia
 import Caelestia.Config
 import qs.components
+import qs.services
 
 Item {
     id: root
@@ -84,12 +85,19 @@ Item {
     Keys.onEscapePressed: screenState.dashboard = false
     Keys.onLeftPressed: stepTab(-1)
     Keys.onRightPressed: stepTab(1)
+    // Space plays or pauses from any tab, not only the media one: the
+    // dashboard tab carries a player card of its own, and nothing inside
+    // the dashboard takes focus, so no child widget wants the key.
     Keys.onPressed: event => {
         if (event.key === Qt.Key_H)
             stepTab(-1);
         else if (event.key === Qt.Key_L)
             stepTab(1);
-        else
+        else if (event.key === Qt.Key_Space) {
+            const player = Players.active;
+            if (player?.canTogglePlaying)
+                player.togglePlaying();
+        } else
             return;
         event.accepted = true;
     }

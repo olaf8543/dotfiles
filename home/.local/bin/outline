@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# Outline (getoutline.com) CLI for the R2pos knowledge base.
+#
+# Replaces the Outline MCP server: every call is a plain HTTPS POST to the
+# Outline API, so any agent harness with a shell can use it.
+#
+# Auth: OUTLINE_API_KEY, or the key file (default ~/.config/outline-api/key).
+# Base URL: OUTLINE_URL, default https://docs.round2pos.com.
+set -euo pipefail
+
+KEY_FILE="${OUTLINE_KEY_FILE:-${HOME}/.config/outline-api/key}"
+BASE_URL="${OUTLINE_URL:-https://docs.round2pos.com}"
+
+red() { printf '\033[31m%s\033[0m\n' "$1" >&2; }
+
+resolve_api_key() {
+  if [[ -n "${OUTLINE_API_KEY:-}" ]]; then
+    printf '%s' "${OUTLINE_API_KEY}"
+    return 0
+  fi
+  if [[ -f "${KEY_FILE}" ]]; then
+    tr -d '\n' < "${KEY_FILE}"
+    return 0
+  fi
+  red "Outline API key not found. Set OUTLINE_API_KEY or create ${KEY_FILE}"
+  exit 1
+}
+
+# POST one JSON payload to an Outline API method, e.g. `api documents.info '{...}'`.
+api() {
+  local method="$1"
+  local payload="$2"
+  curl -fsS "${BASE_URL}/api/${method}" \
+    -X POST \
+    -H "Authorization: Bearer $(resolve_api_key)" \
+    -H 'Content-Type: application/json' \
+    --data-binary "${payload}"
+}
+
+# Read a body from a file argument, or from stdin when the argument is "-" or absent.
+read_body() {
+  local source="${1:--}"
+  if [[ "${source}" == "-" ]]; then
+    cat
+    return 0
+  fi
+  cat "${source}"
+}
+
+require_args() {
+  local needed="$1"
+  local got="$2"
+  local usage="$3"
+  if [[ "${got}" -lt "${needed}" ]]; then
+    red "usage: outline ${usage}"
+    exit 2
+  fi
+}
+
+print_usage() {
+  cat <<'USAGE'
+outline whoami                          Show the authenticated user and team
+outline collections                     List collections (id, name)
+outline docs [COLLECTION_ID] [LIMIT]    List documents, newest first
+outline search QUERY [LIMIT]            Full-text search (id, title, context)
+outline get DOC_ID                      Print a document as markdown
+outline meta DOC_ID                     Print a document's metadata as JSON
+outline create COLLECTION_ID TITLE [FILE]   Create from FILE or stdin
+outline update DOC_ID [FILE]            Replace body from FILE or stdin
+outline append DOC_ID [FILE]            Append body from FILE or stdin
+outline title DOC_ID TITLE              Rename a document
+outline comments DOC_ID                 List comments on a document
+outline api METHOD [JSON]               Raw API call, e.g. api documents.info '{"id":"..."}'
+
+Env: OUTLINE_API_KEY, OUTLINE_KEY_FILE, OUTLINE_URL
+USAGE
+}
+
+cmd_whoami() {
+  api auth.info '{}' | jq '{user: .data.user.name, email: .data.user.email, team: .data.team.name}'
+}
+
+cmd_collections() {
+  api collections.list '{"limit":100}' | jq -r '.data[] | [.id, .name] | @tsv'
+}
+
+cmd_docs() {
+  local collection_id="${1:-}"
+  local limit="${2:-25}"
+  local payload
+  if [[ -n "${collection_id}" ]]; then
+    payload="$(jq -n --arg c "${collection_id}" --argjson l "${limit}" '{collectionId:$c, limit:$l}')"
+  else
+    payload="$(jq -n --argjson l "${limit}" '{limit:$l}')"
+  fi
+  api documents.list "${payload}" | jq -r '.data[] | [.id, .title] | @tsv'
+}
+
+cmd_search() {
+  local query="$1"
+  local limit="${2:-10}"
+  local payload
+  payload="$(jq -n --arg q "${query}" --argjson l "${limit}" '{query:$q, limit:$l}')"
+  api documents.search "${payload}" | jq -r '.data[] | [.document.id, .document.title, (.context // "" | gsub("\n"; " "))] | @tsv'
+}
+
+cmd_get() {
+  local doc_id="$1"
+  local payload
+  payload="$(jq -n --arg id "${doc_id}" '{id:$id}')"
+  api documents.info "${payload}" | jq -r '.data.text'
+}
+
+cmd_meta() {
+  local doc_id="$1"
+  local payload
+  payload="$(jq -n --arg id "${doc_id}" '{id:$id}')"
+  api documents.info "${payload}" | jq '{id:.data.id, title:.data.title, url:.data.url, collectionId:.data.collectionId, updatedAt:.data.updatedAt, updatedBy:.data.updatedBy.name}'
+}
+
+cmd_create() {
+  local collection_id="$1"
+  local title="$2"
+  local body
+  body="$(read_body "${3:--}")"
+  local payload
+  payload="$(jq -n --arg c "${collection_id}" --arg t "${title}" --arg x "${body}" \
+    '{collectionId:$c, title:$t, text:$x, publish:true}')"
+  api documents.create "${payload}" | jq '{id:.data.id, title:.data.title, url:.data.url}'
+}
+
+cmd_update() {
+  local doc_id="$1"
+  local body
+  body="$(read_body "${2:--}")"
+  local payload
+  payload="$(jq -n --arg id "${doc_id}" --arg x "${body}" '{id:$id, text:$x}')"
+  api documents.update "${payload}" | jq '{id:.data.id, title:.data.title, url:.data.url}'
+}
+
+cmd_append() {
+  local doc_id="$1"
+  local body
+  body="$(read_body "${2:--}")"
+  local payload
+  payload="$(jq -n --arg id "${doc_id}" --arg x "${body}" '{id:$id, text:$x, append:true}')"
+  api documents.update "${payload}" | jq '{id:.data.id, title:.data.title, url:.data.url}'
+}
+
+cmd_title() {
+  local doc_id="$1"
+  local title="$2"
+  local payload
+  payload="$(jq -n --arg id "${doc_id}" --arg t "${title}" '{id:$id, title:$t}')"
+  api documents.update "${payload}" | jq '{id:.data.id, title:.data.title, url:.data.url}'
+}
+
+cmd_comments() {
+  local doc_id="$1"
+  local payload
+  payload="$(jq -n --arg id "${doc_id}" '{documentId:$id, limit:100}')"
+  api comments.list "${payload}" | jq -r '.data[] | [.id, .createdBy.name, (.data | tostring)] | @tsv'
+}
+
+main() {
+  local cmd="${1:-help}"
+  shift || true
+
+  case "${cmd}" in
+    whoami) cmd_whoami ;;
+    collections) cmd_collections ;;
+    docs) cmd_docs "${@}" ;;
+    search)
+      require_args 1 "$#" "search QUERY [LIMIT]"
+      cmd_search "${@}"
+      ;;
+    get)
+      require_args 1 "$#" "get DOC_ID"
+      cmd_get "$1"
+      ;;
+    meta)
+      require_args 1 "$#" "meta DOC_ID"
+      cmd_meta "$1"
+      ;;
+    create)
+      require_args 2 "$#" "create COLLECTION_ID TITLE [FILE]"
+      cmd_create "${@}"
+      ;;
+    update)
+      require_args 1 "$#" "update DOC_ID [FILE]"
+      cmd_update "${@}"
+      ;;
+    append)
+      require_args 1 "$#" "append DOC_ID [FILE]"
+      cmd_append "${@}"
+      ;;
+    title)
+      require_args 2 "$#" "title DOC_ID TITLE"
+      cmd_title "$1" "$2"
+      ;;
+    comments)
+      require_args 1 "$#" "comments DOC_ID"
+      cmd_comments "$1"
+      ;;
+    api)
+      require_args 1 "$#" "api METHOD [JSON]"
+      api "$1" "${2:-{\}}" | jq .
+      ;;
+    help | -h | --help) print_usage ;;
+    *)
+      red "unknown command: ${cmd}"
+      print_usage
+      exit 2
+      ;;
+  esac
+}
+
+main "${@}"

@@ -34,6 +34,12 @@ Region {
     }
 
     R {
+        panel: root.panels.menu
+        y: root.win.height - height
+        height: panel.height * (1 - root.panels.menu.offsetScale) + root.borderThickness
+    }
+
+    R {
         panel: root.panels.tasks
         y: root.win.height - height
         height: panel.height * (1 - root.panels.tasks.offsetScale) + root.borderThickness

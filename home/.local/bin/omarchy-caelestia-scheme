@@ -10,11 +10,22 @@ The Material 3 tokens are derived relationally: containers mix towards the
 background, "on" colours pick the higher-contrast foreground, so the same
 formulas hold for light and dark themes.
 
-It also renders caelestia's Discord theme template with those colours, since
-that is normally done by `caelestia scheme set`, which this bridge replaces.
-That render imports the caelestia CLI's own python package, which is why the
-shebang names the system interpreter rather than whatever python3 is first on
-PATH -- a mise or venv python3 cannot see /usr/lib/python3.*/site-packages.
+A theme that already holds a caelestia scheme skips that derivation. Those are
+the ones omarchy-caelestia-themes installs, one per scheme caelestia ships, so
+that the old caelestia themes are pickable from the Omarchy theme menu and
+retint the terminal and the rest along with the shell.
+
+Run with `--theme <name>` it does none of that: it prints the scheme that theme
+would install on stdout and writes nothing. That is what the launcher's theme
+carousel previews with, where no theme has been applied yet.
+
+It also renders the templates `caelestia scheme set` would have rendered, since
+this bridge replaces that command: the Discord theme, the GTK and Thunar
+stylesheets, and the Lua colour table ~/.config/hypr reads for its window
+borders. Those renders import the caelestia CLI's own python package, which is
+why the shebang names the system interpreter rather than whatever python3 is
+first on PATH -- a mise or venv python3 cannot see
+/usr/lib/python3.*/site-packages.
 """
 
 import json
@@ -27,11 +38,20 @@ import tempfile
 STATE_DIR = os.path.expanduser("~/.local/state/caelestia")
 SCHEME_PATH = os.path.join(STATE_DIR, "scheme.json")
 OMARCHY_STATE = os.path.expanduser("~/.local/state/omarchy/current")
+CURRENT_THEME_DIR = os.path.join(OMARCHY_STATE, "theme")
+GTK_THEME_ROOTS = (
+    "/usr/share/themes",
+    os.path.expanduser("~/.local/share/themes"),
+    os.path.expanduser("~/.themes"),
+)
 
 
-def read_palette() -> dict[str, str]:
+def read_palette(colors_file: str) -> dict[str, str]:
     out = subprocess.run(
-        ["omarchy-theme-color", "--all"], check=True, capture_output=True, text=True
+        ["omarchy-theme-color", "--file", colors_file, "--all"],
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout
     palette = {}
     for line in out.splitlines():
@@ -188,6 +208,32 @@ def build_colours(p: dict[str, str]) -> dict[str, str]:
     return {k: v.lstrip("#") for k, v in colours.items()}
 
 
+def theme_scheme(theme_dir: str) -> dict | None:
+    """The caelestia scheme an Omarchy theme carries, when it carries one.
+
+    omarchy-caelestia-themes installs caelestia's own colour schemes as Omarchy
+    themes, so the terminal and everything else Omarchy themes retint with the
+    shell. Those themes ship the original Material 3 tokens beside the
+    colors.toml derived from them. Deriving the tokens back out of that
+    colors.toml would only lose what the scheme already states exactly, so the
+    bridge passes the scheme straight through instead.
+    """
+    path = os.path.join(theme_dir, "caelestia-scheme.json")
+    try:
+        with open(path) as f:
+            scheme = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+    colours = scheme.get("colours")
+    if not isinstance(colours, dict) or not colours:
+        print(f"{path} has no colours; deriving the scheme instead", file=sys.stderr)
+        return None
+
+    scheme["colours"] = {k: str(v).lstrip("#") for k, v in colours.items()}
+    return scheme
+
+
 def theme_name() -> str:
     try:
         with open(os.path.join(OMARCHY_STATE, "theme.name")) as f:
@@ -234,15 +280,126 @@ def apply_discord(colours: dict[str, str]) -> None:
     render(gen_scss(colours))
 
 
-def main() -> int:
-    palette = read_palette()
-    scheme = {
-        "name": theme_name(),
+def apply_gtk(colours: dict[str, str], mode: str) -> None:
+    """Render caelestia's GTK stylesheets and point GTK at them.
+
+    gtk.css carries the Adwaita colour variables and @imports thunar.css beside
+    it, which is where caelestia's file manager look lives: rounded panes, pill
+    path buttons, a sidebar that fades in. Both land in gtk-3.0 and gtk-4.0.
+
+    The dconf writes are caelestia's too -- adw-gtk3 for widget shapes, Papirus
+    for icons, its folder icons recoloured to the accent. The widget theme is
+    named only when it is installed, because naming a missing one drops every
+    GTK app to stock light Adwaita.
+    """
+    try:
+        from caelestia.utils.paths import atomic_write, config_dir, templates_dir
+        from caelestia.utils.theme import gen_replace, sync_papirus_colors
+    except ImportError:
+        return
+
+    gtk_css = gen_replace(colours, templates_dir / "gtk.css", hash=True)
+    thunar_css = gen_replace(colours, templates_dir / "thunar.css", hash=True)
+    for version in ("gtk-3.0", "gtk-4.0"):
+        atomic_write(config_dir / version / "gtk.css", gtk_css)
+        atomic_write(config_dir / version / "thunar.css", thunar_css)
+
+    def dconf(key: str, value: str) -> None:
+        subprocess.run(["dconf", "write", f"/org/gnome/desktop/interface/{key}", f"'{value}'"])
+
+    if any(os.path.isdir(os.path.join(root, "adw-gtk3-dark")) for root in GTK_THEME_ROOTS):
+        dconf("gtk-theme", "adw-gtk3-dark")
+    else:
+        print("adw-gtk-theme is not installed, leaving gtk-theme alone", file=sys.stderr)
+
+    dconf("color-scheme", f"prefer-{mode}")
+    dconf("icon-theme", f"Papirus-{mode.capitalize()}")
+    sync_papirus_colors(colours["primary"])
+
+
+def apply_hypr(colours: dict[str, str]) -> None:
+    """Write the colour table ~/.config/hypr/looknfeel.lua requires for borders.
+
+    caelestia's own apply_hypr picks the file extension by asking the running
+    compositor whether its config is Lua, and that answers "no" whenever the
+    socket is unreachable -- from a hook it would then write a .conf nothing
+    reads. Omarchy's config is always Lua, so name the file outright.
+
+    `omarchy theme set` reloads Hyprland in its parallel block, which runs
+    before any theme-set hook, so reload again here or the borders stay one
+    theme behind.
+    """
+    try:
+        from caelestia.utils.paths import atomic_write, config_dir
+        from caelestia.utils.theme import gen_lua
+    except ImportError:
+        return
+
+    atomic_write(config_dir / "hypr/scheme/current.lua", gen_lua(colours))
+    subprocess.run(["hyprctl", "reload"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def theme_dir(name: str) -> str | None:
+    """Where a theme lives, the user's copy winning, as `omarchy-theme-dir` picks it."""
+    if not name or "/" in name or name.startswith("."):
+        return None
+
+    config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    omarchy = os.environ.get("OMARCHY_PATH") or "/usr/share/omarchy"
+    for root in (
+        os.path.join(config, "omarchy", "themes"),
+        os.path.join(omarchy, "themes"),
+    ):
+        path = os.path.join(root, name)
+        if os.path.isdir(path):
+            return path
+    return None
+
+
+def build_scheme(name: str, directory: str) -> dict:
+    """The scheme a theme installs, whether it ships one or has to be derived."""
+    scheme = theme_scheme(directory)
+    if scheme is not None:
+        return scheme
+
+    palette = read_palette(os.path.join(directory, "colors.toml"))
+    return {
+        "name": name,
         "flavour": "omarchy",
         "mode": palette.get("mode", "dark"),
         "variant": "omarchy",
         "colours": build_colours(palette),
     }
+
+
+def print_scheme(name: str) -> int:
+    """Print one theme's scheme on stdout and write nothing.
+
+    The launcher's theme carousel previews a theme by loading this into the
+    shell's spare palette as it scrolls. Nothing has been applied at that
+    point, so this path must not touch scheme.json, the wallpaper state or the
+    Discord theme.
+    """
+    directory = theme_dir(name)
+    if directory is None:
+        print(f"no such theme: {name}", file=sys.stderr)
+        return 1
+
+    json.dump(build_scheme(name, directory), sys.stdout)
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if argv:
+        if argv[0] != "--theme" or len(argv) != 2:
+            print(
+                "usage: omarchy-caelestia-scheme [--theme <name>]", file=sys.stderr
+            )
+            return 2
+        return print_scheme(argv[1])
+
+    scheme = build_scheme(theme_name(), CURRENT_THEME_DIR)
+
     os.makedirs(STATE_DIR, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=STATE_DIR, suffix=".tmp")
     with os.fdopen(fd, "w") as f:
@@ -250,8 +407,10 @@ def main() -> int:
     os.replace(tmp, SCHEME_PATH)
     bridge_wallpaper()
     apply_discord(scheme["colours"])
+    apply_gtk(scheme["colours"], scheme.get("mode", "dark"))
+    apply_hypr(scheme["colours"])
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

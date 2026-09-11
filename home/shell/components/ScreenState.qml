@@ -14,6 +14,7 @@ PersistentProperties {
     property bool tasks
     property bool messages
     property bool calendar
+    property bool menu
 
     // Whether the OSD is showing the equaliser instead of the volume and
     // brightness sliders. Toggled by the "equaliser" shortcut; it also keeps
@@ -32,6 +33,12 @@ PersistentProperties {
     // to h/l. Set in modules/Shortcuts.qml, cleared when the dashboard closes
     // in modules/drawers/Interactions.qml.
     property bool dashboardKeyboard
+
+    // The text the launcher opens with, for a caller that wants a mode rather
+    // than an empty search: the menu's Theme row asks for the theme carousel
+    // this way. Consumed and cleared by the search bar in
+    // modules/launcher/Content.qml on the way in.
+    property string launcherQuery
 
     // Asks this screen's popout layer to toggle a detached nexus page
     // (mode: "appearance" | "network" | "bluetooth" | "audio").

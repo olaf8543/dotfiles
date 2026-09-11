@@ -145,7 +145,7 @@ check_theme_hooks() {
   local hooks_dir="${HOME}/.config/omarchy/hooks/theme-set.d"
   local hook
 
-  for hook in caelestia-scheme-hook qt-theme.sh ytm-theme; do
+  for hook in caelestia-scheme-hook qt-theme.sh ytm-theme pear-theme; do
     if [[ ! -f "${hooks_dir}/${hook}" ]]; then
       doctor_fail "theme hook ${hook} is missing"
       continue

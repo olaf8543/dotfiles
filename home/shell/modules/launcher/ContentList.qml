@@ -19,8 +19,18 @@ Item {
     required property int rounding
 
     readonly property bool showWallpapers: search.text.startsWith(`${GlobalConfig.launcher.actionPrefix}wallpaper `)
-    readonly property var currentList: showWallpapers ? wallpaperList.item : appList.item // Can be either ListView or PathView, so can't type properly
-    property string animState: showWallpapers ? "wallpapers" : "apps"
+
+    // `>theme` is the omarchified spelling of upstream's `>scheme`; both open
+    // the theme carousel. The prefixes are matched here rather than read off
+    // AppList, because the scheme mode replaces AppList instead of living
+    // inside it, so AppList is not loaded when it is showing.
+    readonly property bool showSchemes: {
+        const prefix = GlobalConfig.launcher.actionPrefix;
+        return search.text.startsWith(`${prefix}theme `) || search.text.startsWith(`${prefix}scheme `);
+    }
+
+    readonly property var currentList: showWallpapers ? wallpaperList.item : showSchemes ? schemeList.item : appList.item // Can be either ListView or PathView, so can't type properly
+    property string animState: showWallpapers ? "wallpapers" : showSchemes ? "schemes" : "apps"
 
     anchors.horizontalCenter: parent.horizontalCenter
     anchors.bottom: parent.bottom
@@ -50,6 +60,15 @@ Item {
                 root.implicitWidth: Math.max(root.Tokens.sizes.launcher.itemWidth * 1.2, wallpaperList.implicitWidth)
                 root.implicitHeight: root.Tokens.sizes.launcher.wallpaperHeight
                 wallpaperList.active: true
+            }
+        },
+        State {
+            name: "schemes"
+
+            PropertyChanges {
+                root.implicitWidth: Math.max(root.Tokens.sizes.launcher.itemWidth * 1.2, schemeList.implicitWidth)
+                root.implicitHeight: schemeList.implicitHeight
+                schemeList.active: true
             }
         }
     ]
@@ -109,6 +128,26 @@ Item {
         }
     }
 
+    Loader {
+        id: schemeList
+
+        asynchronous: true
+        active: false
+
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.horizontalCenter: parent.horizontalCenter
+
+        sourceComponent: SchemeList {
+            objectName: "launcherSchemeList"
+
+            search: root.search
+            screenState: root.screenState
+            panels: root.panels
+            content: root.content
+        }
+    }
+
     Row {
         id: empty
 
@@ -122,7 +161,7 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
 
         MaterialIcon {
-            text: root.state === "wallpapers" ? "wallpaper_slideshow" : "manage_search"
+            text: root.state === "wallpapers" ? "wallpaper_slideshow" : root.state === "schemes" ? "palette" : "manage_search"
             color: Colours.palette.m3onSurfaceVariant
             fontStyle: Tokens.font.icon.extraLarge
 
@@ -133,7 +172,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
 
             StyledText {
-                text: root.state === "wallpapers" ? qsTr("No wallpapers found") : qsTr("No results")
+                text: root.state === "wallpapers" ? qsTr("No wallpapers found") : root.state === "schemes" ? qsTr("No themes found") : qsTr("No results")
                 color: Colours.palette.m3onSurfaceVariant
                 font: Tokens.font.body.builders.large.weight(Font.Medium).build()
             }

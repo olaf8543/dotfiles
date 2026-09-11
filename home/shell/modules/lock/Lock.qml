@@ -69,6 +69,12 @@ Scope {
             return lock.locked;
         }
 
+        // The compositor only reports secure once every output is covered. The
+        // pre-suspend inhibitor waits on this, not on isLocked.
+        function isSecure(): bool {
+            return lock.secure;
+        }
+
         target: "lock"
     }
 }

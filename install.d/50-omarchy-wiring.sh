@@ -38,7 +38,17 @@ make_scripts_executable() {
     run chmod +x "${script}"
   done
 
-  for script in caelestia-shell-omarchy omarchy-caelestia-scheme omarchy-qt-theme omarchy-ytm-theme gtasks-window; do
+  local scripts=(
+    caelestia-shell-omarchy
+    omarchy-caelestia-scheme
+    omarchy-caelestia-themes
+    omarchy-qt-theme
+    omarchy-ytm-theme
+    omarchy-pear-theme
+    gtasks-window
+  )
+
+  for script in "${scripts[@]}"; do
     local path="${HOME}/.local/bin/${script}"
     if [[ ! -f "${path}" ]]; then
       continue
@@ -49,12 +59,33 @@ make_scripts_executable() {
   log_ok "hooks and launchers are executable"
 }
 
+# Caelestia's own colour schemes, installed as omarchy themes so they sit in
+# the same theme menu as everything else and retint the terminal along with the
+# shell. The generated directories are gitignored -- ~/.config/omarchy/themes
+# is where upstream theme clones land, so nothing under it is tracked -- which
+# makes this step the only thing that puts them on a new machine.
+install_caelestia_themes() {
+  local generator="${HOME}/.local/bin/omarchy-caelestia-themes"
+
+  if [[ ! -x "${generator}" ]]; then
+    log_skip "omarchy-caelestia-themes is not installed"
+    return 0
+  fi
+
+  log_info "installing caelestia's schemes as omarchy themes"
+  if run "${generator}"; then
+    log_ok "caelestia themes"
+  else
+    log_warn "omarchy-caelestia-themes failed; run it by hand to see why"
+  fi
+}
+
 # Render the active omarchy theme into every consumer once, so a freshly
 # installed machine is themed before the first theme switch rather than after.
 apply_theme_once() {
   local generator
 
-  for generator in omarchy-caelestia-scheme omarchy-qt-theme omarchy-ytm-theme; do
+  for generator in omarchy-caelestia-scheme omarchy-qt-theme omarchy-ytm-theme omarchy-pear-theme; do
     local path="${HOME}/.local/bin/${generator}"
 
     if [[ ! -x "${path}" ]]; then
@@ -153,6 +184,7 @@ reload_hyprland() {
 
 hide_omarchy_bar
 make_scripts_executable
+install_caelestia_themes
 apply_theme_once
 reload_hyprland
 restart_shells

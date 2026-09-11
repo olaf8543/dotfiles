@@ -1,0 +1,8 @@
+#!/bin/bash
+# Retint pear-desktop to the newly set Omarchy theme. pear-desktop injects
+# theme CSS only at startup, so a running player stays stale until it is
+# restarted; the generator says so, and its always-restart marker opts into
+# doing it here.
+set -euo pipefail
+
+exec "${HOME}/.local/bin/omarchy-pear-theme"

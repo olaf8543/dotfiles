@@ -28,6 +28,11 @@ Singleton {
     property bool cooldownPending
     property real lastBaseTransparency
 
+    // Emitted whenever the scheme file the shell follows has been re-read, so
+    // a preview held across a theme switch knows the applied palette has
+    // landed and can step aside.
+    signal currentLoaded
+
     function getLuminance(c: color): real {
         if (c.r == 0 && c.g == 0 && c.b == 0)
             return 0;
@@ -76,6 +81,9 @@ Singleton {
             if (colours.hasOwnProperty(propName))
                 colours[propName] = `#${colour}`;
         }
+
+        if (!isPreview)
+            root.currentLoaded();
     }
 
     function setMode(mode: string): void {

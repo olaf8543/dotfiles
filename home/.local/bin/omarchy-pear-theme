@@ -1,0 +1,1496 @@
+#!/usr/bin/env python3
+"""Theme pear-desktop (the YouTube Music fork) to look like Spicetify'd Spotify.
+
+Renders the active colour scheme into a stylesheet pair and registers it in
+pear-desktop's `options.themes`. Three looks are generated; one is active at a
+time:
+
+- dribbblish: sidebar, page and player bar as separate rounded panels, gapped
+  off a darker ground. Closest to the Caelestia shell's floating surfaces.
+- modern: one continuous surface with the player bar welded to the bottom edge,
+  the way stock Spotify looks today.
+- comfy: dribbblish's panels with larger artwork and smaller type.
+
+Colours come from Caelestia's generated scheme, a full Material 3 palette.
+Omarchy's colors.toml is the fallback when that scheme is missing; it only
+carries nine colours, so they are widened into the M3 roles the CSS wants.
+Ordering is safe: omarchy's theme-set hooks run alphabetically and
+caelestia-scheme-hook sorts before pear-theme.
+
+The palette loader, the role list and the Caelestia token block are duplicated
+from omarchy-ytm-theme, which does the same job for ytmdesktop v2. A shared
+module would be better. Until one exists the two are kept in step by hand.
+
+Constraints honoured here, all read off pear-desktop 3.12.0's own bundle:
+
+- Theme CSS is readFileSync'd and insertCSS'd once at did-finish-load. There is
+  no fs.watch, so a retint only reaches a RUNNING player after a restart. Hook
+  mode says so rather than restarting under the user. `--restart` restarts, and
+  the `always-restart` marker in the state directory makes that the default.
+- The two stylesheets go into `options.themes` and are injected in whichever
+  order pear's promise map resolves them. Anything the variant sheet has to
+  win is written to outrank the base sheet on SPECIFICITY, never on order: see
+  the comments above PANELS_CSS and VARIANT_TOKENS.
+- The conf store is built without `watch: true`, so an external config.json
+  edit fires no change events inside a running player and its own writes would
+  clobber ours. config.json is therefore only edited while pear is closed.
+- The launcher is `electron42 /usr/lib/pear-desktop/app.asar`, so the asar path
+  is what identifies the process. It deliberately does not match
+  /opt/ytmdesktop, which is a different app with its own theme generator
+  (omarchy-ytm-theme).
+"""
+
+import argparse
+import copy
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+STATE_HOME = Path(
+    os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
+)
+
+THEME_DIR = STATE_HOME / "omarchy/current/theme"
+SCHEME_PATH = STATE_HOME / "caelestia/scheme.json"
+APP_DIR = CONFIG_HOME / "YouTube Music"
+CONFIG_PATH = APP_DIR / "config.json"
+STATE_DIR = STATE_HOME / "omarchy-pear-theme"
+VARIANT_PATH = STATE_DIR / "variant"
+RESTART_MARKER = STATE_DIR / "always-restart"
+
+# Identifies a running player without matching the unrelated ytmdesktop app.
+ASAR_PATH = "/usr/lib/pear-desktop/app.asar"
+LAUNCHER = "pear-desktop"
+
+BASE_CSS_PATH = APP_DIR / "omarchy-pear-base.css"
+VARIANTS = ("dribbblish", "modern", "comfy")
+DEFAULT_VARIANT = "dribbblish"
+
+# pear-desktop's own settings for the parts of the look CSS cannot reach: the
+# icon-only sidebar rail, the in-app titlebar the base sheet's window-chrome
+# section is written for, no video pane (Spotify has no video mode), and a
+# lyrics view. compact-sidebar appears in pear 3.12.0 only as locale strings,
+# so it may well be inert against YouTube Music's current sidenav. The CSS
+# styles the wide sidebar and the icon rail alike, so either state looks right.
+LOOK_PLUGINS = {
+    "compact-sidebar": {"enabled": True},
+    "in-app-menu": {"enabled": True},
+    "video-toggle": {"enabled": True, "forceHide": True},
+    "synced-lyrics": {"enabled": True},
+}
+
+# The M3 roles the stylesheet consumes. Caelestia's scheme supplies all of them
+# under these exact names; the colors.toml fallback has to synthesise them. Do
+# not add a role the CSS does not read: a scheme missing any one of these
+# demotes the whole palette to the nine-colour fallback.
+ROLES = (
+    "background", "onBackground", "surfaceContainerLowest",
+    "surfaceContainerLow", "surfaceContainer", "surfaceContainerHigh",
+    "surfaceContainerHighest", "onSurface", "surfaceVariant",
+    "onSurfaceVariant", "outline", "outlineVariant", "primary", "onPrimary",
+    "primaryContainer", "onPrimaryContainer",
+)
+
+# What update_config did, for main() to act on.
+CONFIG_WRITTEN = "written"
+CONFIG_CURRENT = "current"
+CONFIG_BLOCKED = "blocked"
+CONFIG_UNREADABLE = "unreadable"
+
+
+class PaletteUnavailable(Exception):
+    """Neither colour source could be read. Carries the message for stderr."""
+
+
+def variant_css_path(variant: str) -> Path:
+    return APP_DIR / f"omarchy-pear-{variant}.css"
+
+
+def load_caelestia_scheme() -> dict | None:
+    """The full M3 palette, or None if Caelestia has not generated one."""
+    try:
+        colours = json.loads(SCHEME_PATH.read_text())["colours"]
+    except (json.JSONDecodeError, KeyError, OSError, TypeError):
+        return None
+    if not isinstance(colours, dict):
+        return None
+    if any(role not in colours for role in ROLES):
+        return None
+    return {role: f"#{str(colours[role]).lstrip('#')}" for role in ROLES}
+
+
+def load_omarchy_palette() -> dict:
+    """The nine-colour omarchy theme, widened into the M3 roles.
+
+    Raises PaletteUnavailable rather than letting an exception escape. This
+    runs from an omarchy theme-set hook, where a stack trace is noise the user
+    cannot act on.
+    """
+    path = THEME_DIR / "colors.toml"
+    try:
+        with open(path, "rb") as f:
+            colors = tomllib.load(f)
+    except OSError as e:
+        raise PaletteUnavailable(f"cannot read {path}: {e}") from e
+    except tomllib.TOMLDecodeError as e:
+        raise PaletteUnavailable(f"{path} is not valid TOML: {e}") from e
+    try:
+        bg = colors["background"]
+        fg = colors["foreground"]
+        accent = colors["accent"]
+    except KeyError as e:
+        raise PaletteUnavailable(f"{path} has no {e.args[0]}") from e
+    bg_dark = colors.get("dark_background", bg)
+    bg_darker = colors.get("darker_background", bg)
+    bg_light = colors.get("lighter_background", bg)
+    fg_dim = colors.get("dark_foreground", fg)
+    muted = colors.get("muted", fg)
+    selection = colors.get("selection", accent)
+    return {
+        "background": bg,
+        "onBackground": fg,
+        "surfaceContainerLowest": bg_darker,
+        "surfaceContainerLow": bg_dark,
+        "surfaceContainer": bg_light,
+        "surfaceContainerHigh": bg_light,
+        "surfaceContainerHighest": bg_light,
+        "onSurface": fg,
+        "surfaceVariant": selection,
+        "onSurfaceVariant": fg_dim,
+        "outline": muted,
+        "outlineVariant": muted,
+        "primary": accent,
+        "onPrimary": bg,
+        "primaryContainer": selection,
+        "onPrimaryContainer": fg,
+    }
+
+
+def load_palette() -> tuple[dict, str]:
+    """The palette and the path it came from, Caelestia's scheme preferred.
+
+    Shape: {"background": "#111c18", ..., "onPrimaryContainer": "#F7E8B2"},
+    one entry per name in ROLES, every value a CSS hex colour.
+    """
+    scheme = load_caelestia_scheme()
+    if scheme is not None:
+        return scheme, str(SCHEME_PATH)
+    return load_omarchy_palette(), str(THEME_DIR / "colors.toml")
+
+
+HEADER = """/* Generated by omarchy-pear-theme. Regenerated on every theme switch. */
+"""
+
+
+def render_tokens(p: dict) -> str:
+    """The `:root` block: Caelestia's design tokens and the M3 palette.
+
+    The rounding, spacing and font-size scales are the complete ones from the
+    shell's tokens.hpp, including steps this stylesheet does not use. Reaching
+    for another step later is then a one-line change, and the scales stay
+    comparable to the shell's own.
+    """
+    return f"""
+/* Caelestia's design tokens, verbatim from the shell's tokens.hpp. Everything
+   below sizes itself from these instead of hardcoding pixels. */
+:root {{
+    --cae-r-xs: 4px;
+    --cae-r-s: 8px;
+    --cae-r-m: 12px;
+    --cae-r-l: 16px;
+    --cae-r-li: 20px;
+    --cae-r-xl: 28px;
+    --cae-r-xli: 32px;
+    --cae-r-xxl: 48px;
+    --cae-r-full: 9999px;
+
+    --cae-sp-xs: 4px;
+    --cae-sp-s: 8px;
+    --cae-sp-m: 12px;
+    --cae-sp-l: 16px;
+    --cae-sp-li: 20px;
+    --cae-sp-xl: 28px;
+
+    --cae-fs-xs: 11px;
+    --cae-fs-s: 12px;
+    --cae-fs-m: 13px;
+    --cae-fs-l: 15px;
+    --cae-fs-xl: 18px;
+    --cae-fs-xxl: 28px;
+
+    /* Caelestia's M3 colour roles. */
+    --cae-bg: {p["background"]};
+    --cae-surface-lowest: {p["surfaceContainerLowest"]};
+    --cae-surface-low: {p["surfaceContainerLow"]};
+    --cae-surface: {p["surfaceContainer"]};
+    --cae-surface-high: {p["surfaceContainerHigh"]};
+    --cae-surface-highest: {p["surfaceContainerHighest"]};
+    --cae-surface-variant: {p["surfaceVariant"]};
+    --cae-on-surface: {p["onSurface"]};
+    --cae-on-surface-variant: {p["onSurfaceVariant"]};
+    --cae-outline: {p["outline"]};
+    --cae-outline-variant: {p["outlineVariant"]};
+    --cae-primary: {p["primary"]};
+    --cae-on-primary: {p["onPrimary"]};
+    --cae-primary-container: {p["primaryContainer"]};
+    --cae-on-primary-container: {p["onPrimaryContainer"]};
+
+    /* Caelestia's emphasized easing curve, reduced to the cubic segment CSS
+       can express. The shell's real curve is a 12-point spline. */
+    --cae-ease: cubic-bezier(0.05, 0.7, 0.1, 1);
+}}
+"""
+
+
+# Everything the three looks share: the colour retint, the type, and the
+# components. Shape comes from the --pear-* variables, which each variant file
+# redefines; the values here are the fallbacks.
+#
+# What is NOT here is the geometry and the fill of the three big surfaces: the
+# sidebar, the page, and the now-playing page. Each structure fragment below
+# owns those outright. A base rule and a fragment rule setting the same
+# property with !important would otherwise be decided by injection order.
+BASE_CSS = """
+:root {
+    --pear-ground: var(--cae-bg);
+    --pear-panel: var(--cae-surface-low);
+    --pear-panel-radius: 0px;
+    --pear-gap: 0px;
+    --pear-card-radius: var(--cae-r-s);
+    --pear-art-radius: var(--cae-r-s);
+    --pear-bar-radius: 0px;
+    --pear-bar-bg: var(--cae-surface-low);
+    --pear-bar-height: 72px;
+    --pear-card-title: var(--cae-fs-m);
+    --pear-card-subtitle: var(--cae-fs-s);
+    --pear-hover: var(--cae-surface);
+
+    /* What the player bar occupies measured from the bottom of the window:
+       its own height plus the gap below it. The panels stop exactly here.
+       They deliberately do not leave a second gap above the bar, because the
+       page scroller stays visible right up to the bar's top edge and a panel
+       stopping short of it would let content float on the bare ground. */
+    --pear-bar-space: calc(var(--pear-bar-height) + var(--pear-gap));
+
+    /* YouTube Music's nav bar renders 90px tall while
+       --ytmusic-nav-bar-height reports 64px, and nothing exposes the real
+       number. The panels line their top edges up with the nav bar's bottom,
+       so it is named here. If a YouTube Music update changes the nav bar,
+       this is the one value to retune. */
+    --pear-nav-real: 90px;
+
+    /* The sidebar is 240px wide pinned open and 72px as an icon rail. The
+       page panel has to clear whichever one is on screen. */
+    --pear-guide-width: 240px;
+
+    --pear-scrollbar-width: var(--cae-sp-m);
+}
+
+ytmusic-app:not([is-guide-persistent]) {
+    --pear-guide-width: 72px;
+}
+
+/* YouTube Music reads most of its surfaces and text off these variables. The
+   alpha overlay roles (--yt-spec-black-pure-alpha-*) are left alone: they are
+   scrims over artwork, and a solid colour there hides the art. */
+:root,
+html {
+    --yt-spec-base-background: var(--pear-panel);
+    --yt-spec-raised-background: var(--cae-surface);
+    --yt-spec-menu-background: var(--cae-surface-high);
+    --yt-spec-additive-background: var(--cae-surface-variant);
+    --yt-spec-inverted-background: var(--cae-on-surface);
+    --yt-spec-snackbar-background: var(--cae-surface-highest);
+    --yt-spec-10-percent-layer: var(--cae-surface-high);
+    --yt-spec-badge-chip-background: var(--cae-surface-high);
+    --yt-spec-general-background-a: var(--pear-panel);
+    --yt-spec-general-background-b: var(--cae-surface-low);
+    --yt-spec-general-background-c: var(--cae-surface-lowest);
+    --yt-spec-text-primary: var(--cae-on-surface);
+    --yt-spec-text-primary-inverse: var(--cae-bg);
+    --yt-spec-text-secondary: var(--cae-on-surface-variant);
+    --yt-spec-text-disabled: var(--cae-outline);
+    --yt-spec-icon-active-other: var(--cae-on-surface);
+    --yt-spec-icon-inactive: var(--cae-on-surface-variant);
+    --yt-spec-icon-disabled: var(--cae-outline);
+    --yt-spec-outline: var(--cae-outline-variant);
+    --yt-spec-brand-link-text: var(--cae-primary);
+    --yt-spec-call-to-action: var(--cae-primary);
+    --yt-spec-filled-button-text: var(--cae-on-primary);
+    --yt-spec-suggested-action: var(--cae-primary-container);
+    --ytmusic-background: var(--pear-ground);
+    --ytmusic-general-background-a: var(--pear-panel);
+    --ytmusic-general-background-b: var(--cae-surface-low);
+    --ytmusic-general-background-c: var(--cae-surface-lowest);
+    --ytmusic-nav-bar: var(--pear-ground);
+    --ytmusic-player-bar-background: var(--pear-bar-bg);
+    --ytmusic-brand-background-solid: var(--cae-surface-low);
+    --ytmusic-color-black1: var(--cae-bg);
+    --ytmusic-color-black2: var(--cae-surface-low);
+    --ytmusic-color-black3: var(--cae-surface);
+    --ytmusic-color-black4: var(--cae-surface-lowest);
+    --ytmusic-color-blackpure: var(--cae-surface-lowest);
+    --ytmusic-color-grey5: var(--cae-outline);
+    --ytmusic-search-background: var(--cae-surface-high);
+    --ytmusic-overlay-background-heavy: var(--cae-bg);
+    --ytmusic-setting-item-hover: var(--cae-surface-high);
+    --ytmusic-setting-item-toggle-active: var(--cae-primary);
+    --ytmusic-menu-item: var(--cae-on-surface);
+    --ytmusic-menu-item-icon: var(--cae-on-surface-variant);
+    --ytmusic-menu-item-hover-background-color: var(--cae-surface-variant);
+    --ytmusic-text-secondary: var(--cae-on-surface-variant);
+    --ytmusic-scrollbar-width: var(--pear-scrollbar-width);
+    --paper-slider-active-color: var(--cae-primary);
+    --paper-slider-knob-color: var(--cae-primary);
+    --paper-slider-container-color: var(--cae-outline-variant);
+}
+
+/* --ytmusic-nav-bar-height is deliberately not overridden. The sidebar
+   spacers and the player page derive their offsets from it, and the nav bar's
+   own height is not settable from here, so shrinking the variable slides the
+   sidebar up under the nav bar and clips its first entry. */
+
+/* YouTube's brand red is what marks the app as YouTube rather than Spotify, so
+   every role that carries it becomes the theme accent. The logo itself is an
+   <img> inside a <picture> and stays red. Its colour is not reachable from
+   CSS, the same way a Spicetify theme leaves Spotify's own logo alone. */
+:root,
+html {
+    --yt-spec-static-brand-red: var(--cae-primary);
+    --ytmusic-red: var(--cae-primary);
+}
+
+/* Spotify's own face is Circular, which is not installed and cannot be
+   substituted honestly. Rubik is the nearest installed geometric sans, and it
+   is already Caelestia's clock and workspace face. Google Sans Flex, which the
+   shell prefers for body text, is not a system font, so fontconfig would
+   silently drop it to Liberation Sans. */
+body,
+ytmusic-app,
+yt-formatted-string,
+.ytmusic-player-bar,
+nav[data-ytmd-main-panel],
+tp-yt-paper-tooltip,
+tp-yt-paper-dialog,
+tp-yt-paper-listbox {
+    font-family: "Rubik", system-ui, sans-serif !important;
+}
+
+/* Spotify sets its titles heavier and tighter than YouTube Music does. */
+ytmusic-two-row-item-renderer .title,
+ytmusic-responsive-list-item-renderer .title,
+ytmusic-carousel-shelf-basic-header-renderer .title,
+ytmusic-shelf-renderer .title,
+h1,
+h2,
+h3 {
+    font-weight: 600 !important;
+    letter-spacing: -0.01em !important;
+}
+
+/* Caelestia animates every state change. 150ms is its expressiveFastEffects
+   duration; the curve is the decelerating segment of its emphasized spline. */
+ytmusic-responsive-list-item-renderer,
+ytmusic-two-row-item-renderer,
+ytmusic-guide-entry-renderer tp-yt-paper-item,
+ytmusic-chip-cloud-chip-renderer .gradient-box > a.yt-simple-endpoint,
+ytmusic-menu-navigation-item-renderer,
+ytmusic-menu-service-item-renderer,
+ytmusic-toggle-menu-service-item-renderer {
+    transition:
+        background 150ms var(--cae-ease),
+        color 150ms var(--cae-ease) !important;
+}
+
+/* ---- Window chrome ---------------------------------------------------- */
+
+/* The in-app-menu plugin replaces the system titlebar with its own nav. Its
+   stylesheet reads --menu-bar-height with two different fallbacks, 32px for
+   the titlebar's own height and 36px for the offsets it pushes the rest of
+   the app down by, and defines the variable nowhere, so naming it settles the
+   4px disagreement. It is scoped to the titlebar actually being present:
+   every offset below reads it with a 0px fallback, and with the plugin off
+   there is no titlebar to make room for. */
+:root {
+    --titlebar-background-color: var(--pear-ground);
+}
+
+body:has(nav[data-ytmd-main-panel]) {
+    --menu-bar-height: 32px;
+}
+
+nav[data-ytmd-main-panel] {
+    background-color: var(--pear-ground) !important;
+    color: var(--cae-on-surface) !important;
+}
+
+nav[data-ytmd-sub-panel],
+#ytmd-title-bar-main-panel {
+    background-color: var(--cae-surface-high) !important;
+    border-radius: var(--cae-r-m) !important;
+    color: var(--cae-on-surface) !important;
+}
+
+/* ---- Ground ----------------------------------------------------------- */
+
+html,
+body,
+ytmusic-app,
+ytmusic-app-layout,
+#layout.ytmusic-app-layout {
+    background: var(--pear-ground) !important;
+}
+
+/* The nav bar spans the sidebar and the page, so it reads as window chrome
+   rather than as part of either panel: it takes the ground colour. */
+ytmusic-nav-bar,
+#nav-bar-background {
+    background: var(--pear-ground) !important;
+    box-shadow: none !important;
+}
+
+/* YouTube Music paints a full-bleed artwork gradient behind browse pages. It
+   fights the panel edges, so the page keeps its own flat surface. */
+#browse-page #background,
+#background.ytmusic-browse-response {
+    display: none !important;
+}
+
+/* The sidebar fill. Its geometry and its borders belong to the structure
+   fragments; only the colour is shared. YouTube Music's newer "bauhaus"
+   sidenav paints the rail from --ytmusic-background with !important, so that
+   one needs the attribute in the selector to be overridden. */
+#mini-guide-background,
+#guide-wrapper,
+ytmusic-guide-renderer,
+tp-yt-app-drawer,
+ytmusic-app-layout[is-bauhaus-sidenav-enabled] #mini-guide-background.ytmusic-app-layout {
+    background: var(--pear-panel) !important;
+}
+
+/* in-app-menu pins this element's height with !important too, and the two
+   sheets are injected in whichever order pear-desktop resolves them, so the
+   id is in the selector to settle that rather than for the match. */
+#guide-content ytmusic-guide-renderer {
+    box-sizing: border-box !important;
+    height: 100% !important;
+    overflow-y: auto !important;
+}
+
+/* ---- Sidebar entries -------------------------------------------------- */
+
+/* Pill rows, the active one filled with the primary container the way both
+   Caelestia and Spotify mark a selection. */
+ytmusic-guide-entry-renderer tp-yt-paper-item,
+ytmusic-guide-entry-renderer .guide-entry-renderer {
+    border-radius: var(--cae-r-full) !important;
+}
+
+/* Inset only in the expanded drawer. The mini guide's column is barely wider
+   than its labels, so inline padding there clips them: "Explore" becomes
+   "Explor". It gets `large` rounding instead, which reads as a pill at that
+   height. */
+#guide-content ytmusic-guide-entry-renderer tp-yt-paper-item {
+    margin-inline: var(--cae-sp-s) !important;
+    padding-inline: var(--cae-sp-l) !important;
+}
+
+#mini-guide ytmusic-guide-entry-renderer tp-yt-paper-item {
+    border-radius: var(--cae-r-l) !important;
+    margin: var(--cae-sp-xs) var(--cae-sp-s) !important;
+}
+
+ytmusic-guide-entry-renderer[active] tp-yt-paper-item,
+ytmusic-guide-entry-renderer tp-yt-paper-item[active] {
+    background: var(--cae-primary-container) !important;
+    color: var(--cae-on-primary-container) !important;
+}
+
+ytmusic-guide-entry-renderer[active] .icon,
+ytmusic-guide-entry-renderer tp-yt-paper-item[active] .icon {
+    color: var(--cae-primary) !important;
+}
+
+ytmusic-guide-entry-renderer tp-yt-paper-item:hover {
+    background: var(--cae-surface-variant) !important;
+}
+
+/* Spotify sets its library section headings small and uppercase. */
+ytmusic-guide-section-renderer .guide-section-title {
+    font-size: var(--cae-fs-xs) !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.08em !important;
+    color: var(--cae-on-surface-variant) !important;
+}
+
+/* ---- Search ----------------------------------------------------------- */
+
+/* A pill on a container surface, the shape both Caelestia's SearchBar and
+   Spotify's search field use. */
+ytmusic-search-box,
+ytmusic-search-box[opened],
+ytmusic-search-box .search-box,
+#search-input.ytmusic-search-box {
+    border-radius: var(--cae-r-full) !important;
+    background: var(--cae-surface-high) !important;
+    border: none !important;
+}
+
+ytmusic-search-box[opened] {
+    box-shadow: 0 0 0 1px var(--cae-primary) inset !important;
+}
+
+ytmusic-search-suggestions-section,
+#suggestion-list.ytmusic-search-suggestions-section {
+    background: var(--cae-surface-high) !important;
+    border-radius: var(--cae-r-xl) !important;
+    overflow: hidden !important;
+}
+
+/* The search results tab strip sticks to the top as the page scrolls, so its
+   background has to match the panel it sits on or text shows through. */
+#search-page #tabs.stuck,
+#search-page #tabs {
+    background: var(--pear-panel) !important;
+}
+
+/* ---- Cards and rows --------------------------------------------------- */
+
+/* Spotify's card is a padded box that lifts to an elevated surface on hover.
+   YouTube Music draws the same content with no padding and no hover. */
+ytmusic-two-row-item-renderer {
+    box-sizing: border-box !important;
+    padding: var(--cae-sp-s) !important;
+    border-radius: var(--pear-card-radius) !important;
+}
+
+ytmusic-two-row-item-renderer:hover {
+    background: var(--pear-hover) !important;
+}
+
+ytmusic-two-row-item-renderer .title {
+    font-size: var(--pear-card-title) !important;
+}
+
+ytmusic-two-row-item-renderer .subtitle {
+    font-size: var(--pear-card-subtitle) !important;
+    color: var(--cae-on-surface-variant) !important;
+}
+
+ytmusic-card-shelf-renderer,
+ytmusic-carousel-shelf-renderer,
+ytmusic-shelf-renderer,
+ytmusic-playlist-shelf-renderer,
+ytmusic-item-section-renderer {
+    border-radius: var(--pear-card-radius) !important;
+}
+
+ytmusic-responsive-list-item-renderer {
+    border-radius: var(--cae-r-s) !important;
+    padding-inline: var(--cae-sp-s) !important;
+}
+
+ytmusic-responsive-list-item-renderer:hover,
+ytmusic-responsive-list-item-renderer[selected] {
+    background: var(--pear-hover) !important;
+}
+
+ytmusic-responsive-list-item-renderer[selected] .title {
+    color: var(--cae-primary) !important;
+}
+
+/* Artwork. The player bar's thumbnail is small, so it keeps the smaller
+   token; everything else takes the variant's art radius. */
+yt-img-shadow img,
+ytmusic-thumbnail-renderer img,
+#thumbnail img,
+ytmusic-fullbleed-thumbnail-renderer img {
+    border-radius: var(--pear-art-radius) !important;
+}
+
+ytmusic-player #song-image img,
+#song-video,
+#movie_player,
+.html5-video-container video {
+    border-radius: var(--cae-r-li) !important;
+}
+
+/* ---- Album, playlist and artist headers ------------------------------- */
+
+/* The gradient behind a big title is Spotify's most recognisable page
+   element. YouTube Music leaves the header flat. */
+ytmusic-responsive-header-renderer,
+ytmusic-detail-header-renderer,
+ytmusic-immersive-header-renderer,
+ytmusic-visual-header-renderer {
+    background: linear-gradient(
+        180deg,
+        var(--cae-primary-container) 0%,
+        var(--pear-panel) 100%
+    ) !important;
+    border-radius: var(--pear-panel-radius) var(--pear-panel-radius) 0 0 !important;
+    padding: var(--cae-sp-xl) var(--cae-sp-xl) var(--cae-sp-l) !important;
+}
+
+ytmusic-responsive-header-renderer .title,
+ytmusic-detail-header-renderer .title,
+ytmusic-immersive-header-renderer .title {
+    font-size: clamp(28px, 5vw, 72px) !important;
+    font-weight: 700 !important;
+    letter-spacing: -0.03em !important;
+    line-height: 1.05 !important;
+}
+
+.background-gradient {
+    background: linear-gradient(
+        180deg,
+        var(--cae-primary-container) 0%,
+        transparent 100%
+    ) !important;
+}
+
+/* ---- Buttons and chips ------------------------------------------------ */
+
+ytmusic-play-button-renderer,
+tp-yt-paper-button,
+yt-button-shape button,
+ytmusic-subscribe-button-renderer,
+#play-button.ytmusic-detail-header-renderer {
+    border-radius: var(--cae-r-full) !important;
+}
+
+ytmusic-play-button-renderer[button-style="primary"],
+#play-button.ytmusic-detail-header-renderer {
+    background: var(--cae-primary) !important;
+    color: var(--cae-on-primary) !important;
+}
+
+/* Spotify's page play button is a large accent circle that grows under the
+   pointer. Its hover-reveal twin sits on the card artwork. */
+ytmusic-responsive-header-renderer ytmusic-play-button-renderer,
+ytmusic-detail-header-renderer ytmusic-play-button-renderer {
+    width: 56px !important;
+    height: 56px !important;
+    background: var(--cae-primary) !important;
+    color: var(--cae-on-primary) !important;
+    transition: transform 150ms var(--cae-ease) !important;
+}
+
+ytmusic-responsive-header-renderer ytmusic-play-button-renderer:hover,
+ytmusic-detail-header-renderer ytmusic-play-button-renderer:hover {
+    transform: scale(1.06) !important;
+}
+
+ytmusic-item-thumbnail-overlay-renderer ytmusic-play-button-renderer {
+    background: var(--cae-primary) !important;
+    color: var(--cae-on-primary) !important;
+    box-shadow: 0 4px 12px rgb(0 0 0 / 45%) !important;
+}
+
+/* The chip host is a full-height flex item in the chip scroller, so painting
+   it yields a tall blob standing well above the label. The pill YouTube Music
+   actually draws is the anchor inside .gradient-box; fill and shape go there.
+   The host keeps no background of its own. */
+ytmusic-chip-cloud-chip-renderer {
+    background: transparent !important;
+}
+
+ytmusic-chip-cloud-chip-renderer .gradient-box > a.yt-simple-endpoint {
+    border-radius: var(--cae-r-full) !important;
+    background: var(--cae-surface-high) !important;
+    border: none !important;
+}
+
+ytmusic-chip-cloud-chip-renderer[is-selected] .gradient-box > a.yt-simple-endpoint {
+    background: var(--cae-primary-container) !important;
+    color: var(--cae-on-primary-container) !important;
+}
+
+tp-yt-paper-icon-button,
+ytmusic-menu-renderer tp-yt-paper-icon-button {
+    border-radius: var(--cae-r-full) !important;
+}
+
+/* A liked track is accent-coloured, the way Spotify marks a saved song. */
+ytmusic-like-button-renderer[like-status="LIKE"] {
+    color: var(--cae-primary) !important;
+}
+
+/* ---- Menus, dialogs, toasts ------------------------------------------- */
+
+/* Caelestia's extraLarge rounding on a raised surface, so they read as
+   floating above the page. */
+ytmusic-menu-popup-renderer,
+ytmusic-dialog,
+tp-yt-paper-dialog,
+tp-yt-iron-dropdown .tp-yt-iron-dropdown,
+tp-yt-paper-listbox,
+ytmusic-popup-container tp-yt-paper-dialog {
+    background: var(--cae-surface-high) !important;
+    border-radius: var(--cae-r-xl) !important;
+    border: none !important;
+    box-shadow: 0 8px 24px rgb(0 0 0 / 45%) !important;
+    overflow: hidden !important;
+}
+
+ytmusic-menu-navigation-item-renderer,
+ytmusic-menu-service-item-renderer,
+ytmusic-toggle-menu-service-item-renderer {
+    border-radius: var(--cae-r-full) !important;
+    margin: 0 var(--cae-sp-s) !important;
+    padding-inline: var(--cae-sp-m) !important;
+}
+
+ytmusic-menu-navigation-item-renderer:hover,
+ytmusic-menu-service-item-renderer:hover,
+ytmusic-toggle-menu-service-item-renderer:hover {
+    background: var(--cae-surface-variant) !important;
+}
+
+tp-yt-paper-tooltip .tp-yt-paper-tooltip,
+ytmusic-notification-action-renderer,
+tp-yt-paper-toast {
+    background: var(--cae-surface-highest) !important;
+    color: var(--cae-on-surface) !important;
+    border-radius: var(--cae-r-m) !important;
+}
+
+tp-yt-paper-input,
+ytmusic-text-input-form-field-renderer {
+    border-radius: var(--cae-r-m) !important;
+    background: var(--cae-surface-high) !important;
+}
+
+/* ---- Player bar ------------------------------------------------------- */
+
+/* The bar's fill and rounding are shared; its geometry belongs to the
+   structure fragments. */
+ytmusic-player-bar {
+    background: var(--pear-bar-bg) !important;
+    border-radius: var(--pear-bar-radius) !important;
+}
+
+/* Spotify's transport is a row of bare glyphs with one filled circle in the
+   middle. YouTube Music draws all of them the same. */
+ytmusic-player-bar #play-pause-button {
+    background: var(--cae-primary) !important;
+    color: var(--cae-on-primary) !important;
+    border-radius: var(--cae-r-full) !important;
+    padding: var(--cae-sp-s) !important;
+    transition: transform 150ms var(--cae-ease) !important;
+}
+
+ytmusic-player-bar #play-pause-button:hover {
+    transform: scale(1.08) !important;
+}
+
+/* Progress and volume rails carry the accent on a dim track, the way both
+   Caelestia's FilledSlider and Spotify's scrubber do. */
+#progress-bar.ytmusic-player-bar,
+tp-yt-paper-slider {
+    --paper-slider-active-color: var(--cae-primary) !important;
+    --paper-slider-secondary-color: var(--cae-outline) !important;
+    --paper-slider-container-color: var(--cae-outline-variant) !important;
+    --paper-slider-knob-color: var(--cae-primary) !important;
+    --paper-slider-knob-start-color: var(--cae-primary) !important;
+    --paper-slider-knob-start-border-color: var(--cae-primary) !important;
+    --paper-slider-pin-color: var(--cae-primary) !important;
+}
+
+#progress-bar.ytmusic-player-bar .slider-container,
+#progress-bar.ytmusic-player-bar #sliderBar {
+    border-radius: var(--cae-r-full) !important;
+}
+
+/* ---- Player page ------------------------------------------------------ */
+
+/* The queue and lyrics tabs become the pill tabs Spotify uses for its right
+   pane, and the active one takes the accent colour. */
+ytmusic-player-page tp-yt-paper-tab,
+ytmusic-tabs tp-yt-paper-tab {
+    border-radius: var(--cae-r-full) !important;
+    text-transform: none !important;
+}
+
+ytmusic-player-page tp-yt-paper-tab[aria-selected="true"],
+ytmusic-tabs tp-yt-paper-tab[aria-selected="true"] {
+    color: var(--cae-primary) !important;
+}
+
+ytmusic-player-queue-item {
+    border-radius: var(--cae-r-s) !important;
+}
+
+ytmusic-player-queue-item[selected],
+ytmusic-player-queue-item[play-button-state="playing"] {
+    background: var(--cae-surface) !important;
+}
+
+ytmusic-player-queue-item[selected] .song-title {
+    color: var(--cae-primary) !important;
+}
+
+/* ---- Chrome details --------------------------------------------------- */
+
+::selection {
+    background: var(--cae-primary-container);
+    color: var(--cae-on-primary-container);
+}
+
+::-webkit-scrollbar {
+    width: var(--pear-scrollbar-width);
+    background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+    background: var(--cae-outline);
+    border: 4px solid transparent;
+    background-clip: content-box;
+    border-radius: var(--cae-r-full);
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: var(--cae-on-surface-variant);
+    background-clip: content-box;
+}
+"""
+
+
+# Shared by dribbblish and comfy: the sidebar, page and player bar become
+# separate rounded slabs, gapped off a darker ground.
+#
+# Every selector here is prefixed with `:root ` on purpose. The base sheet
+# matches some of these elements too, and pear-desktop injects the two files in
+# whichever order its promise map resolves, so equal specificity would make the
+# winner a coin toss. `:root ` adds a class-level term and settles it.
+PANELS_CSS = """
+/* The sidebar becomes a slab that starts below the nav bar and stops at the
+   player bar. Its internal nav-bar spacer has to go with it, or the entries
+   sit a nav bar's height too low inside the slab. */
+:root tp-yt-app-drawer#guide,
+:root #mini-guide-background {
+    box-sizing: border-box !important;
+    top: calc(
+        var(--menu-bar-height, 0px) + var(--pear-nav-real) + var(--pear-gap)
+    ) !important;
+    bottom: auto !important;
+    left: var(--pear-gap) !important;
+    height: calc(
+        100vh - var(--menu-bar-height, 0px) - var(--pear-nav-real) -
+            var(--pear-bar-space) - var(--pear-gap)
+    ) !important;
+    margin: 0 !important;
+    border: none !important;
+    border-radius: var(--pear-panel-radius) !important;
+    overflow: hidden !important;
+}
+
+/* The wrapper is positioned inside the drawer, so it takes the drawer's box
+   instead of a second copy of the offsets. */
+:root #guide-wrapper {
+    top: 0 !important;
+    left: 0 !important;
+    height: 100% !important;
+    border: none !important;
+    border-radius: var(--pear-panel-radius) !important;
+    overflow: hidden !important;
+}
+
+:root #guide-spacer,
+:root #mini-guide-spacer {
+    display: none !important;
+}
+
+/* The nav bar's own background would cover the slabs' rounded top corners, so
+   it only paints once the page is scrolled, which is what Spotify's top bar
+   does anyway. YouTube Music maintains the .content-scrolled class itself. */
+:root ytmusic-app-layout:not(.content-scrolled) #nav-bar-background {
+    background: transparent !important;
+}
+
+/* The page slab cannot go on #content: that box starts at the top of the
+   window, behind the nav bar, and its padding is what keeps the page clear of
+   it. A fixed backdrop behind the content paints the slab where it belongs
+   without moving anything.
+
+   Two things make that backdrop visible. #content and the renderers inside it
+   must not paint a background of their own, because a negative z-index child
+   paints above its parent's background, not below it. And #content has to be
+   a stacking context, or the backdrop escapes to the root one and hides
+   behind the layout's ground fill. `isolation` creates the context without
+   making #content a containing block for the fixed backdrop. */
+:root ytmusic-app-layout > #content,
+:root ytmusic-browse-response,
+:root #browse-page {
+    background: transparent !important;
+}
+
+:root ytmusic-app-layout > #content {
+    isolation: isolate !important;
+}
+
+:root ytmusic-app-layout > #content::before {
+    content: "";
+    position: fixed;
+    top: calc(
+        var(--menu-bar-height, 0px) + var(--pear-nav-real) + var(--pear-gap)
+    );
+    left: calc(var(--pear-guide-width) + var(--pear-gap) * 2);
+    right: var(--pear-gap);
+    bottom: var(--pear-bar-space);
+    background: var(--pear-panel);
+    border-radius: var(--pear-panel-radius);
+    pointer-events: none;
+    z-index: -1;
+}
+
+/* The now-playing page is its own slab. Its height is pinned by in-app-menu,
+   hence the child combinator. Both selectors name the same element; the id is
+   there in case a YouTube Music update moves it off the custom element. */
+:root ytmusic-app-layout > ytmusic-player-page,
+:root ytmusic-app-layout > #player-page {
+    box-sizing: border-box !important;
+    margin-top: calc(var(--menu-bar-height, 0px) + var(--pear-gap)) !important;
+    margin-inline-end: var(--pear-gap) !important;
+    height: calc(
+        100vh - var(--menu-bar-height, 0px) - var(--pear-nav-real) -
+            var(--pear-bar-space) - var(--pear-gap)
+    ) !important;
+    background: var(--pear-panel) !important;
+    border-radius: var(--pear-panel-radius) !important;
+}
+
+/* Detach the player bar. The layout reserves space for it from
+   --ytmusic-player-bar-height, so that variable carries the bar plus both
+   gaps while the bar itself is only --pear-bar-height tall. */
+:root,
+html {
+    --ytmusic-player-bar-height: calc(var(--pear-bar-height) + var(--pear-gap) * 2);
+    --ytmusic-player-page-player-bar-height: calc(
+        var(--pear-bar-height) + var(--pear-gap) * 2
+    );
+}
+
+/* The margin reset is the load-bearing part: the bar is already fixed and
+   full width, and its left edge is pushed past the sidebar by a margin, not
+   by its `left`. Leaving that margin in place and insetting `left` stacks the
+   two, and the bar's own transport controls then sit outside its box. */
+:root ytmusic-player-bar {
+    position: fixed !important;
+    box-sizing: border-box !important;
+    margin: 0 !important;
+    top: auto !important;
+    left: var(--pear-gap) !important;
+    right: var(--pear-gap) !important;
+    bottom: var(--pear-gap) !important;
+    width: auto !important;
+    max-width: none !important;
+    height: var(--pear-bar-height) !important;
+    border: 1px solid var(--cae-outline-variant) !important;
+    box-shadow: 0 8px 24px rgb(0 0 0 / 45%) !important;
+    z-index: 3 !important;
+}
+
+/* A second, full-width slab behind the bar would show in the gaps. */
+:root #player-bar-background {
+    display: none !important;
+}
+"""
+
+
+# Stock Spotify: one continuous surface, the player bar welded to the bottom.
+# Prefixed with `:root ` for the same reason as PANELS_CSS.
+WELDED_CSS = """
+/* The titlebar pushes the nav bar down, but the sidebar's own top offset only
+   accounts for the nav bar, so its first entry ends up half hidden under it.
+   Shifting the whole drawer down by the titlebar's height fixes the offset,
+   and pinning the height stops the drawer from running past the bottom of the
+   window and painting over the player bar. The panels do not need this: they
+   position the drawer outright. */
+:root tp-yt-app-drawer#guide,
+:root #mini-guide-background {
+    top: var(--menu-bar-height, 0px) !important;
+    height: calc(
+        100vh - var(--menu-bar-height, 0px) -
+            var(--ytmusic-player-bar-height, 72px)
+    ) !important;
+}
+
+:root #guide-wrapper {
+    top: 0 !important;
+    left: 0 !important;
+    height: 100% !important;
+}
+
+/* Nothing is inset, so the only separation is a hairline where the surfaces
+   meet. */
+:root #mini-guide-background,
+:root #guide-wrapper {
+    border: none !important;
+    border-inline-end: 1px solid var(--cae-outline-variant) !important;
+}
+
+:root ytmusic-app-layout > #content,
+:root ytmusic-browse-response,
+:root #browse-page {
+    background: var(--pear-panel) !important;
+}
+
+:root ytmusic-app-layout > ytmusic-player-page,
+:root ytmusic-app-layout > #player-page {
+    background: var(--pear-ground) !important;
+}
+
+:root ytmusic-player-bar {
+    border-top: 1px solid var(--cae-outline-variant) !important;
+}
+
+:root #player-bar-background {
+    background: var(--pear-bar-bg) !important;
+    border-top: 1px solid var(--cae-outline-variant) !important;
+}
+"""
+
+
+# The variant token blocks are `:root:root` for the same reason the structure
+# fragments are prefixed: they have to outrank BASE_CSS's `:root` defaults
+# whichever order the two sheets are injected in.
+VARIANT_TOKENS = {
+    "dribbblish": """
+/* dribbblish: panels lifted off a ground darker than any of them, at
+   Caelestia's extraLarge rounding. */
+:root:root {
+    --pear-ground: var(--cae-surface-lowest);
+    --pear-panel: var(--cae-surface);
+    --pear-panel-radius: var(--cae-r-xl);
+    --pear-gap: var(--cae-sp-m);
+    --pear-card-radius: var(--cae-r-l);
+    --pear-art-radius: var(--cae-r-l);
+    --pear-bar-radius: var(--cae-r-li);
+    --pear-bar-bg: var(--cae-surface-high);
+    --pear-bar-height: 76px;
+    --pear-card-title: var(--cae-fs-m);
+    --pear-card-subtitle: var(--cae-fs-s);
+    --pear-hover: var(--cae-surface-high);
+}
+""",
+    "modern": """
+/* modern: stock Spotify. One ground, no gaps, small rounding, and the player
+   bar welded to the bottom edge. */
+:root:root {
+    --pear-ground: var(--cae-bg);
+    --pear-panel: var(--cae-bg);
+    --pear-panel-radius: 0px;
+    --pear-gap: 0px;
+    --pear-card-radius: var(--cae-r-s);
+    --pear-art-radius: var(--cae-r-s);
+    --pear-bar-radius: 0px;
+    --pear-bar-bg: var(--cae-surface-low);
+    --pear-bar-height: 72px;
+    --pear-card-title: var(--cae-fs-m);
+    --pear-card-subtitle: var(--cae-fs-s);
+    --pear-hover: var(--cae-surface);
+}
+""",
+    "comfy": """
+/* comfy: dribbblish's panels, warmer surfaces, rounder cards, smaller type,
+   and artwork given as much room as the window allows. */
+:root:root {
+    --pear-ground: var(--cae-surface-lowest);
+    --pear-panel: var(--cae-surface-high);
+    --pear-panel-radius: var(--cae-r-xl);
+    --pear-gap: var(--cae-sp-l);
+    --pear-card-radius: var(--cae-r-li);
+    --pear-art-radius: var(--cae-r-li);
+    --pear-bar-radius: var(--cae-r-xl);
+    --pear-bar-bg: var(--cae-surface-highest);
+    --pear-bar-height: 88px;
+    --pear-card-title: var(--cae-fs-s);
+    --pear-card-subtitle: var(--cae-fs-xs);
+    --pear-hover: var(--cae-surface-highest);
+}
+""",
+}
+
+# Only comfy changes anything beyond the tokens and the structure fragment.
+VARIANT_EXTRAS = {
+    "dribbblish": "",
+    "modern": "",
+    "comfy": """
+/* Give the now-playing artwork the height the vertical padding was using. */
+:root,
+html {
+    --ytmusic-player-page-vertical-padding: var(--cae-sp-m);
+}
+
+:root ytmusic-player-page #song-image,
+:root ytmusic-player-page #song-image img {
+    max-width: min(64vh, 720px) !important;
+}
+
+/* A taller bar can afford a larger thumbnail than the 48px default. */
+:root .image.ytmusic-player-bar {
+    width: 64px !important;
+    height: 64px !important;
+    border-radius: var(--cae-r-m) !important;
+}
+
+/* Smaller type wants tighter rows, or the list looks half empty. */
+:root ytmusic-responsive-list-item-renderer {
+    font-size: var(--cae-fs-s) !important;
+}
+""",
+}
+
+
+def render_base(palette: dict, source: str) -> str:
+    return (
+        HEADER
+        + f"/* Palette source: {source} */\n"
+        + render_tokens(palette)
+        + BASE_CSS
+    )
+
+
+def render_variant(variant: str) -> str:
+    structure = WELDED_CSS if variant == "modern" else PANELS_CSS
+    return (
+        HEADER
+        + f"/* Look: {variant} */\n"
+        + VARIANT_TOKENS[variant]
+        + structure
+        + VARIANT_EXTRAS[variant]
+    )
+
+
+def write_stylesheets(palette: dict, source: str) -> None:
+    """Rewrite every look, not only the active one.
+
+    All three are cheap, and keeping them in step means switching looks never
+    regenerates anything: it only re-points config.json.
+    """
+    # 0700 because pear-desktop keeps its cookies in this directory and picks
+    # that mode itself when it creates it.
+    APP_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    BASE_CSS_PATH.write_text(render_base(palette, source))
+    for name in VARIANTS:
+        variant_css_path(name).write_text(render_variant(name))
+
+
+def read_variant() -> str:
+    """The look last chosen, or the default if none was."""
+    try:
+        name = VARIANT_PATH.read_text().strip()
+    except OSError:
+        return DEFAULT_VARIANT
+    return name if name in VARIANTS else DEFAULT_VARIANT
+
+
+def write_variant(variant: str) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    VARIANT_PATH.write_text(variant + "\n")
+
+
+def registered_variant() -> str | None:
+    """The look config.json actually references, which is what pear will load.
+
+    None when config.json is missing, unreadable, or names no look of ours.
+    """
+    try:
+        config = json.loads(CONFIG_PATH.read_text())
+    except (json.JSONDecodeError, OSError):
+        return None
+    if not isinstance(config, dict):
+        return None
+    options = config.get("options")
+    themes = options.get("themes") if isinstance(options, dict) else None
+    if not isinstance(themes, list):
+        return None
+    for variant in VARIANTS:
+        if str(variant_css_path(variant)) in themes:
+            return variant
+    return None
+
+
+def resolve_variant(requested: str | None) -> str:
+    current = read_variant()
+    if requested is None:
+        return current
+    if requested == "next":
+        return VARIANTS[(VARIANTS.index(current) + 1) % len(VARIANTS)]
+    if requested not in VARIANTS:
+        raise ValueError(f"unknown look {requested!r}")
+    return requested
+
+
+def _pgrep(pattern: str) -> list[int]:
+    """Our own processes whose command line contains `pattern`."""
+    probe = subprocess.run(
+        ["pgrep", "-u", str(os.getuid()), "-f", pattern],
+        capture_output=True,
+        text=True,
+    )
+    return [int(token) for token in probe.stdout.split()]
+
+
+def _process_exe(pid: int) -> str | None:
+    """The basename of the binary behind `pid`, or None if unreadable."""
+    try:
+        return os.path.basename(os.readlink(f"/proc/{pid}/exe"))
+    except OSError:
+        return None
+
+
+def _process_cmdline(pid: int) -> bytes:
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return b""
+
+
+def running_pids() -> list[int]:
+    """The pear-desktop main process, if it is up.
+
+    Identified positively, by the binary behind the pid being Electron. A
+    command-line match on its own is not enough for something we are about to
+    signal: Electron repeats the asar path as `--app-path=<path>` in every
+    renderer and helper, and any shell whose own command line mentions the
+    path matches too, the caller's included. Helpers are then dropped by the
+    `--type=` argument the main process does not carry.
+    """
+    pids = []
+    for pid in _pgrep(ASAR_PATH):
+        if pid == os.getpid():
+            continue
+        exe = _process_exe(pid)
+        if exe is None or "electron" not in exe:
+            continue
+        cmdline = _process_cmdline(pid)
+        if ASAR_PATH.encode() not in cmdline or b"--type=" in cmdline:
+            continue
+        pids.append(pid)
+    return pids
+
+
+def stop_player(pids: list[int], timeout: float = 10.0) -> bool:
+    """SIGTERM the given processes. True once none of them are left."""
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            print(f"not allowed to signal pid {pid}", file=sys.stderr)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not running_pids():
+            return True
+        time.sleep(0.25)
+    return not running_pids()
+
+
+def start_player() -> bool:
+    try:
+        subprocess.Popen(
+            [LAUNCHER],
+            start_new_session=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as e:
+        print(
+            f"could not launch {LAUNCHER} ({e}). It was stopped, so start it "
+            "again by hand",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def desired_config(config: dict, variant: str, with_plugins: bool) -> dict:
+    """`config` with our stylesheets, and optionally our plugins, merged in.
+
+    `config` is pear-desktop's config.json, shaped
+    {"options": {"themes": [...], ...}, "plugins": {"<id>": {...}}, ...}.
+    A theme the user registered themselves is kept: only our own entries are
+    replaced, so a theme switch does not quietly drop someone else's CSS.
+    """
+    merged = copy.deepcopy(config)
+    options = merged.setdefault("options", {})
+    existing = options.get("themes")
+    ours = {str(BASE_CSS_PATH)} | {str(variant_css_path(v)) for v in VARIANTS}
+    foreign = [
+        path
+        for path in (existing if isinstance(existing, list) else [])
+        if path not in ours
+    ]
+    options["themes"] = [
+        str(BASE_CSS_PATH),
+        str(variant_css_path(variant)),
+        *foreign,
+    ]
+    if with_plugins:
+        plugins = merged.setdefault("plugins", {})
+        for plugin, settings in LOOK_PLUGINS.items():
+            plugins.setdefault(plugin, {}).update(settings)
+    return merged
+
+
+def update_config(variant: str, with_plugins: bool) -> str:
+    """Point config.json at the stylesheets. Returns one of the CONFIG_* codes.
+
+    config.json is seeded when it does not exist, so a machine that has never
+    launched pear-desktop still comes up themed. The running-app guard is the
+    important one: pear's config store has no file watcher and rewrites the
+    whole file from memory, so an edit underneath it is lost.
+    """
+    if CONFIG_PATH.exists():
+        try:
+            config = json.loads(CONFIG_PATH.read_text())
+        except (json.JSONDecodeError, OSError) as e:
+            print(
+                f"pear-desktop config.json unreadable ({e}); stylesheets "
+                "written, config not touched",
+                file=sys.stderr,
+            )
+            return CONFIG_UNREADABLE
+        if not isinstance(config, dict):
+            print(
+                "pear-desktop config.json is not an object; stylesheets "
+                "written, config not touched",
+                file=sys.stderr,
+            )
+            return CONFIG_UNREADABLE
+    else:
+        config = {}
+    wanted = desired_config(config, variant, with_plugins)
+    if wanted == config:
+        return CONFIG_CURRENT
+    if running_pids():
+        print(
+            "pear-desktop is running; leaving config.json alone (its own "
+            "writes would clobber the edit). Re-run with --restart, or with "
+            "the app closed.",
+            file=sys.stderr,
+        )
+        return CONFIG_BLOCKED
+    # Unlike the stylesheets, config.json is not watched, so an atomic
+    # write-then-rename is safe and preferable here.
+    tmp_path = CONFIG_PATH.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(wanted, indent=2) + "\n")
+    tmp_path.replace(CONFIG_PATH)
+    return CONFIG_WRITTEN
+
+
+def list_variants() -> None:
+    """Every look, with the one pear-desktop will actually load marked."""
+    active = registered_variant()
+    chosen = read_variant()
+    for variant in VARIANTS:
+        mark = "*" if variant == active else " "
+        note = ""
+        if variant == chosen and active != chosen:
+            note = "  (chosen, not yet registered in config.json)"
+        print(f"{mark} {variant}{note}")
+    if active is None:
+        print(
+            "no look is registered in config.json yet; run without arguments "
+            "with pear-desktop closed",
+            file=sys.stderr,
+        )
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Theme pear-desktop from the active omarchy/caelestia theme.",
+        epilog=(
+            "pear-desktop injects theme CSS once at startup, so a retint only "
+            f"shows after a restart. Create {RESTART_MARKER} to make "
+            "--restart the default for every run, the theme-set hook's "
+            "included."
+        ),
+    )
+    parser.add_argument(
+        "--variant",
+        choices=(*VARIANTS, "next"),
+        help="which look to activate; 'next' cycles. Default: keep current.",
+    )
+    parser.add_argument(
+        "--list",
+        action="store_true",
+        help="list the looks and exit",
+    )
+    parser.add_argument(
+        "--settings",
+        action="store_true",
+        help="also apply the pear-desktop plugin settings that complete the "
+        "look: compact sidebar, in-app menu, no video pane, synced lyrics. "
+        "Implied on the first run, so a fresh machine comes up complete.",
+    )
+    parser.add_argument(
+        "--restart",
+        action="store_true",
+        help="restart pear-desktop afterwards, so the new CSS is injected",
+    )
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+
+    if args.list:
+        list_variants()
+        return 0
+
+    variant = resolve_variant(args.variant)
+    try:
+        palette, source = load_palette()
+    except PaletteUnavailable as e:
+        print(f"no colour scheme to render: {e}", file=sys.stderr)
+        return 1
+
+    write_stylesheets(palette, source)
+
+    # The plugin settings are applied on the first run so that install.d, which
+    # calls this with no arguments, leaves a fresh machine fully configured.
+    # After that they belong to the user, and only --settings touches them.
+    first_run = not VARIANT_PATH.exists()
+
+    restart = args.restart or RESTART_MARKER.exists()
+    pids = running_pids()
+    if restart and pids and not stop_player(pids):
+        print(
+            "pear-desktop did not exit; stylesheets written, config and "
+            "restart skipped",
+            file=sys.stderr,
+        )
+        return 1
+
+    outcome = update_config(variant, args.settings or first_run)
+    if outcome in (CONFIG_WRITTEN, CONFIG_CURRENT):
+        write_variant(variant)
+
+    relaunched = True
+    if restart and pids:
+        relaunched = start_player()
+
+    print(f"pear-desktop theme regenerated from {source} (look: {variant})")
+    if outcome in (CONFIG_BLOCKED, CONFIG_UNREADABLE) or not relaunched:
+        return 1
+    if not restart and pids:
+        print(
+            "pear-desktop is running and injects theme CSS only at startup; "
+            "restart it to see this.",
+            file=sys.stderr,
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

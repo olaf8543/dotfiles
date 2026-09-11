@@ -6,6 +6,7 @@ import qs.modules.bar as Bar
 import qs.modules.calendar as CalendarPanel
 import qs.modules.dashboard as Dashboard
 import qs.modules.launcher as Launcher
+import qs.modules.menu as Menu
 import qs.modules.notifications as Notifications
 import qs.modules.osd as Osd
 import qs.modules.session as Session
@@ -30,6 +31,7 @@ Item {
     readonly property alias session: session
     readonly property alias sessionWrapper: sessionWrapper
     readonly property alias launcher: launcher
+    readonly property alias menu: menu
     readonly property alias dashboard: dashboard
     readonly property alias popouts: popoutsWrapper.content
     readonly property alias popoutsWrapper: popoutsWrapper
@@ -51,7 +53,7 @@ Item {
     // the popout's own content -- every panel declared ahead of the popout
     // layer below. Overlapping one of them is what leaves a popout sandwiched,
     // so these are the ones worth testing for it.
-    readonly property list<Item> panelsUnderPopouts: [osdWrapper, notifications, sessionWrapper, launcher, dashboard, tasks, calendar, messages]
+    readonly property list<Item> panelsUnderPopouts: [osdWrapper, notifications, sessionWrapper, launcher, menu, dashboard, tasks, calendar, messages]
 
     // Whether the bar popout has landed on one of them. A popout is anchored
     // to the bar wherever the pointer is and cannot dodge, so it takes a
@@ -149,6 +151,17 @@ Item {
 
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.horizontalCenterOffset: root.centreDodge(launcher)
+        anchors.bottom: parent.bottom
+    }
+
+    Menu.Wrapper {
+        id: menu
+
+        screen: root.screen
+        screenState: root.screenState
+
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenterOffset: root.centreDodge(menu)
         anchors.bottom: parent.bottom
     }
 

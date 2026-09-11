@@ -130,7 +130,14 @@ Item {
                 id: content
 
                 anchors.fill: parent
-                asynchronous: true
+
+                // Built with the tab rather than after it. The visualiser is a
+                // direct child of the tab and paints the moment the tab exists,
+                // so incubating this half separately left the cover on screen
+                // with no title or lyrics beside it for about a second. The tab
+                // is itself incubated off the GUI thread (see the Repeater
+                // delegate in Content.qml), so this costs no stall on open.
+                asynchronous: false
                 active: opacity > 0
 
                 sourceComponent: RowLayout {

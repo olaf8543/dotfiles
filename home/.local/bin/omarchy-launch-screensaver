@@ -1,0 +1,28 @@
+#!/bin/bash
+
+# Shadow of /usr/share/omarchy/bin/omarchy-launch-screensaver that refuses to
+# start behind a caelestia lock screen.
+#
+# omarchy's idle service guards the screensaver with
+# `omarchy-shell lock isLocked`, which now answers "Target not found." because
+# the omarchy.lock plugin is disabled. Without this check, moving the mouse
+# under the lock restarts the idle cycle and spawns a ttfx nobody can see.
+#
+# The idle service invokes both through `bash -lc`, and a login shell puts
+# ~/.local/bin ahead of /usr/share/omarchy/bin, so this file is what it finds.
+
+set -uo pipefail
+
+caelestia_locked() {
+  local reply
+
+  reply=$(timeout --kill-after=0.1s 1s \
+    qs -p "$HOME/shell" ipc call lock isLocked 2> /dev/null)
+  [[ ${reply} == "true" ]]
+}
+
+if caelestia_locked; then
+  exit 0
+fi
+
+exec /usr/share/omarchy/bin/omarchy-launch-screensaver "$@"

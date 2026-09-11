@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+#
+# Open the current branch's pull request in octo.nvim.
+#
+# Run it from anywhere inside a git repo. If the checked-out branch is the head
+# of an open PR, this starts nvim on that PR. If it is not, there is nothing to
+# open and the script says so.
+#
+#   octo-pr
+#   OCTO_PR_DRY_RUN=1 octo-pr   # print the nvim command instead of running it
+
+set -euo pipefail
+
+if [[ -t 2 ]]; then
+  C_RED=$'\e[31m'
+  C_BLUE=$'\e[34m'
+  C_YELLOW=$'\e[33m'
+  C_OFF=$'\e[0m'
+else
+  C_RED=""
+  C_BLUE=""
+  C_YELLOW=""
+  C_OFF=""
+fi
+
+DRY_RUN="${OCTO_PR_DRY_RUN:-0}"
+
+log_info() {
+  echo "${C_BLUE}==>${C_OFF} $*" >&2
+}
+
+log_warn() {
+  echo "${C_YELLOW}warn:${C_OFF} $*" >&2
+}
+
+die() {
+  echo "${C_RED}error:${C_OFF} $*" >&2
+  exit 1
+}
+
+require_cmds() {
+  local name
+
+  for name in git gh jq nvim; do
+    if ! command -v "${name}" > /dev/null 2>&1; then
+      die "${name} is required but not on PATH"
+    fi
+  done
+}
+
+require_git_repo() {
+  if ! git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+    die "not inside a git repository"
+  fi
+}
+
+# The checked-out branch. `git branch --show-current` prints nothing on a
+# detached HEAD, which is the one case with no branch to look a PR up by.
+current_branch() {
+  local branch
+  branch="$(git branch --show-current)"
+
+  if [[ -z "${branch}" ]]; then
+    die "detached HEAD, so there is no branch to match against"
+  fi
+
+  echo "${branch}"
+}
+
+# Open PRs whose head is this branch, as a JSON array. gh already prints a
+# clear message when the repo has no GitHub remote or the token is missing, so
+# its failure is left to speak for itself.
+#
+# MISE_QUIET silences the shim's "already installed" banner. mise puts that on
+# stdout, where it lands in front of the JSON and breaks jq.
+open_prs_for_branch() {
+  local branch="$1"
+  MISE_QUIET=1 gh pr list --head "${branch}" --state open --json number,title,url
+}
+
+main() {
+  require_cmds
+  require_git_repo
+
+  local branch
+  branch="$(current_branch)"
+
+  local prs
+  prs="$(open_prs_for_branch "${branch}")"
+
+  local count
+  count="$(echo "${prs}" | jq 'length')"
+
+  if [[ "${count}" == "0" ]]; then
+    die "no open PR has ${branch} as its head branch"
+  fi
+
+  if [[ "${count}" != "1" ]]; then
+    log_warn "${count} open PRs share this head branch; opening the first"
+  fi
+
+  local number
+  number="$(echo "${prs}" | jq --raw-output '.[0].number')"
+
+  local title
+  title="$(echo "${prs}" | jq --raw-output '.[0].title')"
+
+  log_info "#${number} ${title}"
+
+  if [[ "${DRY_RUN}" == "1" ]]; then
+    echo "nvim -c 'Octo pr edit ${number}'"
+    return 0
+  fi
+
+  exec nvim -c "Octo pr edit ${number}"
+}
+
+main "$@"

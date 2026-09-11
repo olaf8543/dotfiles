@@ -1,0 +1,13 @@
+#!/bin/bash
+
+# Shadow of /usr/share/omarchy/bin/omarchy-system-lock.
+#
+# omarchy's idle service locks with `bash -lc omarchy-system-lock`, and a login
+# shell puts ~/.local/bin ahead of /usr/share/omarchy/bin, so this file is what
+# it finds. Compositor-spawned callers see the opposite PATH order, which is why
+# the keybinding and the lid switch name omarchy-caelestia-lock by absolute path
+# instead of relying on the shadow.
+
+set -euo pipefail
+
+exec "$HOME/.local/bin/omarchy-caelestia-lock" "$@"

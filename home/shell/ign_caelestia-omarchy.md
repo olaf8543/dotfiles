@@ -16,7 +16,10 @@ beside omarchy-shell. Set up 2026-09-02.
 | App launcher (SUPER+SPACE)                                                                      | caelestia launcher (omarchy menu pages via `>` actions)    |
 | Google Tasks board (SUPER+R)                                                                    | caelestia tasks panel (`drawers toggle tasks`)             |
 | SUPER+SHIFT+A/B/W hardware panels                                                               | caelestia detached nexus pages (`popouts toggle <mode>`)   |
-| Omarchy menu (SUPER+SHIFT+SPACE), lock, idle, polkit, wallpaper, themes, clipboard, screenshots | omarchy-shell (unchanged)                                  |
+| Omarchy menu (SUPER+SHIFT+SPACE)                                                                | caelestia (`menu toggle <route>`, omarchy's own tree)      |
+| Theme picker (SUPER+SPACE, `>theme`)                                                            | caelestia launcher (`omarchy-theme-set` underneath)        |
+| Lock screen                                                                                     | caelestia (`lock lock`; omarchy still schedules it)        |
+| Idle, polkit, wallpaper, clipboard, screenshots                                                 | omarchy-shell (unchanged)                                  |
 
 ## Pieces
 
@@ -155,6 +158,65 @@ beside omarchy-shell. Set up 2026-09-02.
     `modules/drawers/{Panels,ContentWindow,Regions,Interactions}.qml` and
     `modules/Shortcuts.qml`.
 
+- 2026-09-10, caelestia's own schemes are back, as omarchy themes:
+  - `~/.local/bin/omarchy-caelestia-themes` reads the 29 colour schemes
+    caelestia ships (`/usr/lib/python3.*/site-packages/caelestia/data/schemes`)
+    and writes one omarchy theme per scheme into `~/.config/omarchy/themes`,
+    named `caelestia`, `caelestia-nord`, `caelestia-gruvbox-hard-light` and so
+    on. They list and apply like any other theme, so `omarchy theme set`, the
+    theme switcher and the launcher's Theme action all offer the full set.
+  - The point of routing them through omarchy rather than reviving
+    `caelestia scheme set`: a caelestia scheme now retints everything an
+    omarchy theme retints. Alacritty, foot, ghostty, kitty, btop, helix,
+    neovim, Chromium, VS Code, Obsidian, tmux, GNOME, the keyboard LEDs and
+    omarchy-shell all come from `colors.toml` through omarchy's own templates,
+    and the caelestia shell still comes from the bridge.
+  - Each generated theme carries its `colors.toml` and, beside it, the original
+    Material 3 tokens as `caelestia-scheme.json`. `omarchy-caelestia-scheme`
+    prefers that file when the current theme has one and writes it straight
+    into `scheme.json`, so the shell wears the scheme caelestia authored rather
+    than a re-derivation of a derivation. A theme without one, which is every
+    omarchy theme, takes the old derived path unchanged.
+  - `colors.toml` is the inverse of the bridge's mapping, so a palette survives
+    a round trip. Four keys are not: `dark_background` and `darker_background`
+    step towards black (Material 3's surface ladder only has a raised
+    direction, and `surfaceContainerLowest` is pure white in a light scheme),
+    `light_foreground` sits halfway between foreground and bright_foreground
+    rather than taking `onSecondaryContainer`, and `selection_foreground` is
+    left out because omarchy already defaults it to `bright_foreground`.
+  - The terminal's sixteen colours come from `term0..term15`, the same values
+    caelestia pushes as OSC sequences. Omarchy pins color0 to background and
+    color7 to foreground for every theme, so `term0` and `term7` are dropped.
+  - Wallpaper is the one thing a colour scheme cannot carry, so it comes from
+    two places. Where omarchy already ships a theme of the same name, its
+    wallpapers are symlinked into
+    `~/.config/omarchy/backgrounds/<theme-slug>/`, which omarchy scans beside
+    the theme's own directory: gruvbox, nord, tokyo-night, catppuccin,
+    catppuccin-latte, rose-pine and everforest, covering 21 of the 29. The
+    caelestia scheme takes `~/shell/assets/wallpaper.webp`. Symlinks rather
+    than copies, so omarchy's 90 MB of wallpaper stays in one place.
+  - Every theme also gets a mesh gradient painted from its palette, four accent
+    blobs sunk into the background colour. That is all eight of dracula,
+    darkgreen (x2), everblush, oldworld, onedark, shadotheme and solarized
+    have. It is painted at 320x180 and blown up rather than blurred at full
+    size, which is a fifth of a second instead of half a minute.
+  - The user backgrounds directory sorts before the theme's own, so a real
+    photograph is the default and the painted one is last in the cycle
+    (`omarchy theme bg next`). Anything you drop in there joins the cycle.
+  - The switcher preview is a palette card, also painted: bar, panel, ten M3
+    roles and the sixteen terminal colours, at the 1800x1012 omarchy's own
+    previews use.
+  - Re-runnable. Colour files and wallpaper links are rewritten every run,
+    painted images only when missing or under `--force`, and a theme whose
+    scheme disappeared upstream is removed along with its links. Only symlinks
+    are ever pruned from a backgrounds directory; a real file in there is one
+    you put there. `--list` prints the slugs. Around a minute for a full run,
+    8 MB on disk.
+  - `~/.config/omarchy/themes/` is gitignored in the dotfiles repo (it is where
+    upstream theme clones land), so the generated directories are not tracked.
+    `install.d/50-omarchy-wiring.sh` runs the generator, which is what puts
+    them on a new machine.
+
 ## Care and feeding
 
 - Restart the caelestia side: `pkill -f "^qs -p /home/oh/shell"` then run
@@ -199,6 +261,24 @@ beside omarchy-shell. Set up 2026-09-02.
 - Caelestia's nexus settings window has knobs that are dead here: the workspace
   "shown" slider and per-monitor toggle (slot count comes from the omarchy
   widget state file) and the light/dark toggle (mode follows the omarchy theme).
+- Several caelestia schemes are Material You palettes harmonised towards their
+  own primary, not the upstream theme's colours. Caelestia's gruvbox renders
+  red as `#8383ff` and catppuccin mocha renders it as `#ac73ff`. That is the
+  scheme as caelestia ships it and as caelestia would have shown it, and it is
+  now what the terminal gets too. Omarchy's own `gruvbox` and `catppuccin` are
+  still there for the faithful versions. Nord, solarized, onedark and oldworld
+  are hand-written and come through true.
+- Several schemes define `term9..term14` identical to `term1..term6`, so bright
+  ANSI colours are flat in the terminal. Faithful to the scheme; omarchy would
+  otherwise have derived them 20% towards white.
+- Eight caelestia themes have a painted mesh gradient and no photograph:
+  dracula, darkgreen, darkgreen-hard, everblush, oldworld, onedark, shadotheme
+  and solarized. Omarchy ships no theme of those names to borrow wallpapers
+  from. Drop your own into `~/.config/omarchy/backgrounds/<theme-slug>/`.
+- A light caelestia theme whose family only exists as a dark omarchy theme
+  borrows that theme's wallpapers, so caelestia-gruvbox-light gets gruvbox's
+  fairly dark photographs. `omarchy theme bg next` reaches the painted light
+  gradient.
 
 ## Rollback (full)
 
@@ -210,6 +290,10 @@ beside omarchy-shell. Set up 2026-09-02.
 4. `pkill -f "^qs -p /home/oh/shell"`.
 5. Remove the hook:
    `rm ~/.config/omarchy/hooks/theme-set.d/caelestia-scheme-hook`.
+5b. Remove the generated caelestia themes:
+   `rm -rf ~/.config/omarchy/themes/caelestia*` and
+   `rm ~/.local/bin/omarchy-caelestia-themes`. Switch to an omarchy theme
+   first; deleting the theme you are wearing leaves `current/theme` stale.
 6. Optional: delete `~/.local/bin/caelestia-shell-omarchy`,
    `~/.local/bin/omarchy-caelestia-scheme`, `~/.config/caelestia/shell.json`. To
    put the gtasks TUI back on SUPER+R, restore the `worrylist` bind in
@@ -552,3 +636,355 @@ dies with the shell and the hint does not.
   running shell: the omarchy hint, hostile argv, a libnotify `default`, a lone
   action, two ambiguous actions, no action at all, a malformed hint, and a text.
   It sends real notifications and takes them back out with `notifs clearFrom`.
+
+
+## The theme picker moved into the launcher (2026-09-10)
+
+`>theme` in the launcher (and upstream's `>scheme`, kept as an alias) lists
+every omarchy theme -- 53 of them: 22 stock, 29 generated from caelestia's
+schemes, and firewatch and sakura-mochi -- and applies the picked one with
+`omarchy-theme-set`.
+
+What it replaced was a live footgun. Upstream's `modules/launcher/services/Schemes.qml`
+listed `caelestia scheme list` and applied with `caelestia scheme set`, which
+writes `~/.local/state/caelestia/scheme.json` behind omarchy's back: this shell
+retinted, the terminal and everything else stayed on the old theme, and the two
+disagreed until the next `omarchy theme set`.
+
+- `Schemes.qml` is rewritten. The list is `OmarchyTheme.themes`, the click is
+  `OmarchyTheme.setTheme(slug)`, and the badge on the current card follows
+  `OmarchyTheme.themeName`. Nothing in it shells out to `caelestia`.
+- The mode is a carousel of wallpapers, not a list of rows. Each card draws the
+  wallpaper the theme would apply, 460x259, name captioned over the picture,
+  with the centred card at full scale and its neighbours at 0.8. It opens parked
+  on the theme in use.
+- A card draws the theme's **wallpaper**, not the `preview.png` omarchy's own
+  switcher shows. Omarchy's preview is a desktop screenshot for a stock theme
+  and a painted palette grid for a generated one, and a grid of swatches says
+  nothing a theme picker needs to say. `preview.png` is only the fallback, for a
+  theme carrying no wallpaper at all.
+- One `find -L` resolves the lot: every theme directory plus
+  `~/.config/omarchy/backgrounds`, at depth 2, rather than a `FileSystemModel`
+  per theme. That reaches `<theme>/backgrounds/*`,
+  `<config>/backgrounds/<theme>/*` and `<theme>/preview.*` in one read. The two
+  background directories are sorted by full path, which is the order
+  `omarchy-theme-set` picks from, so the card shows the wallpaper that applying
+  the theme would actually set. Preview matching is on the whole file name,
+  because nine themes also ship a `preview-unlock.png`.
+- Picking a card runs `OmarchyTheme.apply(name, wallpaper)`, so the theme and
+  the wallpaper the card drew land together. A theme with no wallpaper of its
+  own falls back to `setTheme` and lets omarchy choose.
+- The `colors.toml` grep went with the swatch it fed. A card showing a wallpaper
+  has no use for three sampled colours.
+- One and a half themes either side, not three. The trick is the `Path`: it runs
+  half a slot past each edge of the view, so the outermost pair is centred on
+  the edges and half of each is drawn. Narrowing the view instead would pack
+  every card tighter, because a PathView spaces its items at path length over
+  `pathItemCount` rather than at a fixed pitch.
+- `Tokens.sizes.launcher.schemeWidth` (390) is the only size: the picture, the
+  card, the carousel slot and the panel height all derive from it, because a
+  wallpaper is 16:9. There is no scheme height token. `Config.launcher.maxSchemes`
+  (5) caps the cards on the path.
+- The two axes ask different questions. Left and right, and Ctrl+H/L, choose a
+  theme; up and down, and Ctrl+J/K, walk the centred theme's own wallpapers, with
+  the count in the caption. Picking a card applies the theme and the wallpaper it
+  was drawing together, so every wallpaper a theme has is reachable from here.
+  Picking the theme already in use moves only the background, and only when a
+  different one of its wallpapers is showing.
+- `Content.qml` gates the arrows on a carousel being open, because everywhere
+  else those keys belong to the text caret.
+- The menu's Theme row opens this carousel. SUPER+SHIFT+SPACE, type `theme`,
+  Enter. `ScreenState.launcherQuery` carries the mode across: the menu sets it,
+  the launcher's search bar consumes and clears it on the way in.
+- Scrolling applies nothing. The wallpaper carousel applies as it scrolls, but
+  the theme equivalent is `omarchy-theme-set`, which rewrites the terminal, btop
+  and GTK configs along with the shell's. A theme lands on click or on Enter.
+  Scrolling does retint this shell -- see "Live preview in the theme carousel"
+  below -- but that is a preview, not an apply.
+- `Schemes.list` sorts by name itself. `Variants.instances` comes out in
+  creation order and the theme list is rebuilt as each themes directory loads,
+  so without the sort the picker was ordered by discovery: user themes first,
+  stock ones after.
+- The mode moved up a level to get there. A carousel cannot be a delegate of
+  `AppList`, which is a `StyledListView`, so `modules/launcher/SchemeList.qml`
+  is a sibling of `WallpaperList.qml` behind a third `ContentList` state, and
+  `AppList.qml` lost its `"scheme"` state, delegate and query branch. The
+  `>theme `/`>scheme ` prefixes are matched in `ContentList.qml`, because
+  AppList is not loaded while the carousel is showing.
+- Enter is handled in `Content.qml` beside the wallpaper branch, for the same
+  reason it is there: a `PathView` card carries no `onClicked` on its model
+  object.
+- The active theme's name is read from a file, so it can arrive after the
+  carousel is built. `SchemeList` re-parks on `Schemes.currentTheme` changing
+  rather than only on the way in.
+- `>variant` is gone: `services/M3Variants.qml` and `items/VariantItem.qml` are
+  deleted and the mode is out of `AppList.qml`. A variant is a Material You
+  regeneration knob and these schemes are fixed token maps, so the mode picked
+  from a list that could not change anything.
+- The launcher's "Theme" action in `~/.config/caelestia/shell.json` autocompletes
+  `>theme ` instead of opening the omarchy menu's theme page.
+
+The menu's own `style.theme` row is untouched. It runs `omarchy-theme-switcher`,
+omarchy's walker picker, and still lists everything -- deliberately left as the
+route that does not depend on this shell.
+
+### Known gaps
+
+- All 29 generated themes borrow real wallpapers now. Seven families had no
+  omarchy theme of the same name and used to get nothing but the painted
+  gradient: darkgreen, dracula, everblush, oldworld, onedark, shadotheme,
+  solarized. `omarchy-caelestia-themes` points each at the omarchy theme whose
+  `colors.toml` is nearest its own, measured as RGB distance across background,
+  foreground and accent. Caelestia itself ships exactly one wallpaper
+  (`assets/wallpaper.webp`) and 29 colour-only scheme files, so borrowing is the
+  only way these get a photograph. Re-measure with that rule, not by taste, if
+  omarchy's theme set changes.
+- The plugin carries the size and count, so changing either means
+  `cmake --build ~/shell/build` and a shell restart, not a QML reload.
+
+## Live preview in the theme carousel (2026-09-10)
+
+Scrolling the theme carousel retints this shell as it goes, and closing it
+without picking puts the old theme back. Picking a card still runs
+`omarchy-theme-set`, unchanged.
+
+`Colours` already carried the whole mechanism and the theme picker was not
+using it. `showPreview` swaps `Colours.palette` from `current` to a second
+`M3Palette` called `preview`, and `Colours.load(json, true)` fills that one.
+`Wallpapers.qml` has driven it for wallpaper previews since upstream. So a
+theme preview needs no process to apply anything, no file write and no
+`omarchy-theme-set`: parse the scheme the theme would install, load it into the
+spare palette, and every binding in the shell follows on the next frame.
+
+- `Schemes.preview(theme)` and `Schemes.stopPreview()` are the whole interface.
+  `SchemeList` calls the first when the centred theme changes and the second in
+  `Component.onDestruction`, the same shape `WallpaperList` uses.
+- The centred theme is read from the model, not from `currentItem`. A PathView's
+  `currentItem` is still null while the delegate for a freshly changed index is
+  being built, so previewing off it drops the first step of a flick.
+- The theme already in use is not previewed. Its palette is the one the shell is
+  already wearing, so `preview()` treats it as a stop.
+
+### Where a theme's palette comes from
+
+`omarchy-caelestia-scheme --theme <name>` is new. It prints the scheme that
+theme would install on stdout and writes nothing -- not `scheme.json`, not the
+wallpaper state, not the Discord theme. The default no-argument behaviour is
+byte-identical to what it did before.
+
+That flag covers both kinds of theme through one path, which is why the shell
+does not read `caelestia-scheme.json` itself:
+
+- The 29 generated `caelestia-*` themes ship a `caelestia-scheme.json`, and the
+  bridge passes it straight through.
+- The other 24 have only a `colors.toml`, and the bridge derives the Material 3
+  tokens from it -- the same 291 lines that run on a real theme switch, so a
+  preview cannot disagree with what applying the theme gives.
+
+Two alternatives were on the table and both lose to this. Porting the derivation
+into QML duplicates those 291 lines and invites drift. Precomputing every
+theme's scheme into `~/.cache` buys nothing measurable and adds an invalidation
+story. Measured: 41 ms for a theme that ships a scheme, 54 ms for one that has
+to be derived, most of it Python startup.
+
+- Reads are debounced 120 ms, so a flick through ten themes asks for one scheme,
+  not ten. A read already in flight defers the next rather than running two
+  bridges at once.
+- Every scheme read is kept for the rest of the session, keyed by theme name, so
+  walking back over the carousel repaints with no process and no wait.
+- A theme the bridge cannot resolve prints on stderr and nothing on stdout, and
+  is left uncached so a later visit tries again.
+
+### Holding the preview across an apply
+
+Picking a card would otherwise flash: the preview drops, the shell snaps back to
+the old theme, and a second or two later `omarchy-theme-set` lands the new one.
+Two transitions, one of them backwards.
+
+So `Schemes.apply` holds the preview open instead. `Colours` gained a
+`currentLoaded` signal, emitted when the scheme file it watches has been
+re-read, and the hold releases on that -- by which point the applied palette and
+the held preview are the same colours, so nothing moves on screen. A 15 s
+failsafe releases the hold anyway, since `omarchy-theme-set` or its hook can
+fail and leave nothing coming.
+
+### The limit
+
+A preview retints **this shell only**. The terminal, btop, GTK, Chromium and
+everything else keep the theme in use until a card is picked. That is the trade
+on purpose: the alternative is a full `omarchy-theme-set` per scroll step, which
+copies 19 MB, renders 19 templates and starts sixteen login shells.
+
+Previewing the wallpaper alongside the colours would change nothing here.
+`background.enabled` is false in `~/.config/caelestia/shell.json` -- omarchy-shell
+paints the desktop, this shell does not -- so `Wallpapers.preview()` would only
+move `Colours.wallLuminance`. The card already shows the wallpaper the theme
+would apply.
+
+### Known gaps
+
+- The hold across an apply is not runtime-tested. Testing it means running
+  `omarchy-theme-set` for real, which retints the live desktop, and the sandbox
+  shares the user's state. The preview, the revert on close, light and dark
+  themes, both palette sources and a ten-step flick were all checked in the
+  sandbox.
+- `~/.local/bin/omarchy-caelestia-scheme` is copy-mode in `~/dotfiles`, not a
+  symlink. Both copies were updated; an edit to one alone silently diverges.
+
+## The omarchy menu is drawn by this shell (2026-09-10)
+
+SUPER+SHIFT+SPACE opens a caelestia drawer rather than omarchy-shell's menu
+plugin. The tree is the same tree: `services/scripts/MenuModel.js` is copied
+verbatim from `/usr/share/omarchy/shell/plugins/menu/MenuModel.js`, and both
+readers parse the same `omarchy-menu.jsonc` (the packaged default merged under
+`~/.config/omarchy/extensions/omarchy-menu.jsonc`). Only the drawing is new.
+
+- `services/OmarchyMenu.qml` holds the model: the two `FileView`s, the merge,
+  the guard batch, the providers, and `rowsFor(page, filter)`. It is a
+  singleton, but the open page and the search text are not in it -- they live in
+  `modules/menu/MenuList.qml`, which the drawer destroys on close, so every open
+  starts at the route it was asked for.
+- `modules/menu/` is the panel: `Wrapper.qml`, `Content.qml`, `MenuList.qml`,
+  `items/MenuRow.qml`. It is the launcher's shape -- bottom-centred, search bar
+  under the rows -- with a breadcrumb header, because the menu is a tree and the
+  launcher is not.
+- Icons are omarchy's. Every item in the JSONC carries a Nerd Font codepoint, so
+  the icon column is `Tokens.font.mono` text rather than a `MaterialIcon`. App
+  rows draw their desktop icon instead.
+- Guards work: the 144 `when:` and 39 `checked:` bash expressions run as one
+  batched `bash -lc` per load, so Setup > Defaults > Browser lists only the
+  browsers that are installed and marks the current one.
+- Providers: `fonts` and `power-profiles` are omarchy's bash one-liners, run on
+  entering their page (fonts is volatile and re-runs). `apps` is filled from
+  caelestia's own `Apps` list, so it carries real desktop icons.
+- IPC is `menu open|toggle|close|refresh [route]`, and `drawers toggle menu`
+  works too because `ScreenState` grew a `menu` flag and the drawers handler
+  derives its list from those.
+- Wiring: `components/ScreenState.qml`, `modules/drawers/Panels.qml`,
+  `Regions.qml`, `ContentWindow.qml` (keyboard focus, focus grab, the panel
+  background) and the fullscreen guard list in `modules/Shortcuts.qml`.
+- Keys: up/down and Ctrl+J/K/N/P move, Tab/Shift+Tab move, Enter opens, Ctrl+L
+  opens, Ctrl+H and backspace-on-empty go back, Escape goes back one page and
+  closes at the top. The vim keys need control because the surface is a text
+  field.
+
+`omarchy.menu` stays enabled in `~/.config/omarchy/shell.json`, so
+`omarchy-menu toggle <route>` still opens omarchy's own menu. That is the
+fallback, and it is what the omarchy bar's menu button still uses when
+SUPER+ALT+SPACE brings that bar back.
+
+### Known gaps
+
+- The menu and the launcher are both bottom-centred and neither closes the
+  other, so opening one over the other overlaps them. Same as tasks and the
+  calendar today.
+- A page whose rows are enumerated on demand shows no row count until it has
+  been opened once. Apps and Fonts are the two.
+- `MenuModel.js` is a copy of a system file. An omarchy update replaces the
+  original without touching the copy; diff the two after an update that changes
+  the menu.
+
+## The lock screen is caelestia's (2026-09-10)
+
+`omarchy.lock` is in `disabledPlugins`. Caelestia's `modules/lock` takes the
+`ext-session-lock` instead: wallpaper blur behind a Material 3 card with the
+clock, weather, `caelestiafetch`, media transport, notification dock and the
+password field, all on the live omarchy palette. PAM comes from the shell's own
+`assets/pam.d/passwd` (pam_unix + faillock), so nothing under `/etc/pam.d` is
+involved and `omarchy-apply-lock` no longer matters. `enableFprint` and
+`enableHowdy` are off because neither fprintd nor howdy is installed.
+
+Omarchy still decides *when* to lock. `omarchy.idle` keeps the screensaver at
+150s and the lock at 300s, `SUPER+CTRL+I` still gates idling, and the
+pre-suspend inhibitor still holds logind off until the session is secure. Only
+the call at the end of each of those paths changed.
+
+### Why five scripts instead of one
+
+The calls into omarchy's lock come from processes with two different PATHs.
+`systemctl --user show-environment` puts `/usr/share/omarchy/bin` first, and
+Hyprland inherits that, so anything the compositor spawns finds omarchy's own
+script. A login shell (`bash -lc`, which is how `omarchy.idle` shells out) puts
+`~/.local/bin` first. So shadowing alone does not cover everything, and
+absolute paths alone do not cover what omarchy hardcodes.
+
+| Path                            | Reached by                                        | How it is repointed                                          |
+| ------------------------------- | ------------------------------------------------- | ------------------------------------------------------------ |
+| `SUPER+CTRL+L`                  | Hyprland bind                                     | `bindings.lua` names `omarchy-caelestia-lock` absolutely      |
+| Lid close                       | Hyprland switch bind                              | `bindings.lua` names `omarchy-caelestia-lid-close` absolutely |
+| Idle at 300s                    | `omarchy.idle` via `bash -lc omarchy-system-lock` | `~/.local/bin/omarchy-system-lock` shadow forwards            |
+| Screensaver at 150s             | `omarchy.idle` via `bash -lc`                     | `~/.local/bin/omarchy-launch-screensaver` shadow guards       |
+| Pre-suspend                     | `omarchy-sleep-lock.service`                      | systemd user drop-in replaces the whole `ExecStart`           |
+
+- `~/.local/bin/omarchy-caelestia-lock` does the work: `lock lock` over IPC,
+  then the xkb reset, the 1Password lock and the ttfx kill that omarchy's
+  script did. A failed IPC raises a critical notification rather than leaving
+  the desktop quietly open.
+- `~/.local/bin/omarchy-system-lock` is a two-line forwarder to it, there only
+  so the login-shell callers land in the right place.
+- `~/.local/bin/omarchy-caelestia-lid-close` mirrors omarchy's, including the
+  docked carve-out: a lid close with an external monitor attached is clamshell
+  mode and must not lock.
+- `~/.local/bin/omarchy-launch-screensaver` refuses to start when
+  `lock isLocked` is true. omarchy's idle service guards the screensaver with
+  `omarchy-shell lock isLocked`, which now answers "Target not found.", so
+  without this a mouse twitch under the lock spawns a ttfx nobody can see.
+- `~/.local/bin/omarchy-caelestia-sleep-{monitor,lock}` plus
+  `~/.config/systemd/user/omarchy-sleep-lock.service.d/caelestia.conf` replace
+  omarchy's pre-suspend pair. omarchy's monitor hardcodes
+  `$OMARCHY_PATH/bin/omarchy-system-sleep-lock`, so it cannot be redirected and
+  the drop-in swaps the whole ExecStart. The budget logic is ported verbatim:
+  ask logind for `InhibitDelayMaxUSec`, keep four fifths of it, poll until
+  secure, and send a critical notification if the deadline passes unsecured.
+
+### Why `isSecure()`
+
+`modules/lock/Lock.qml` gained one IPC function. `isLocked` returns
+`WlSessionLock.locked`, which is true the instant the lock is *requested*.
+Suspending on that races the compositor and can sleep into an exposed desktop.
+`secure` is the compositor confirming every output is covered, and that is what
+the pre-suspend poll waits on. The only local patch to the lock module.
+
+### Why not caelestia's own idle and sleep handling
+
+`general.idle.timeouts` is left empty and `lockBeforeSleep` off. Caelestia's
+`SessionManager` does listen for `PrepareForSleep` (and for logind's
+`Session.Lock`, which is a usable second entry point), but it holds no delay
+inhibitor, so locking from that signal races the suspend. Omarchy's inhibitor
+is the thing that makes the pre-suspend lock reliable, and driving idle from
+caelestia would also throw away the screensaver and the `SUPER+CTRL+I` toggle.
+
+### Getting out of a bad lock
+
+From a TTY: `qs -p ~/shell ipc call lock unlock` drops it without a password.
+`omarchy restart shell` no longer helps, because omarchy-shell is not the lock
+client any more.
+
+### Known gaps
+
+- The omarchy menu's System page still lists Lock, and it runs
+  `omarchy-system-lock` from the compositor's PATH, so it reaches omarchy's
+  script and does nothing. `SUPER+CTRL+L` and the session drawer's lock button
+  are the working manual routes.
+
+## Lock screen trimmed, session drawer locks (2026-09-11)
+
+- `modules/lock/Center.qml` drops `ProfilePic`. It wanted `~/.face`, which does
+  not exist here, so it drew a placeholder emoji. Its margins moved onto
+  `PasswordInput` so the date does not sit on top of the field.
+- `modules/lock/center/Clock.qml` grew: hours 7 to 9, minutes 3.8 to 4.9 in
+  12-hour mode (7 to 9 in 24-hour), the AM/PM box 2 to 2.6. Same ratios,
+  spending the room the avatar freed. It still fits `sizes.lock.centerWidth`.
+- `modules/session/Content.qml` replaces the logout button with a lock button,
+  in the same slot, so it keeps the initial focus. Enter on a freshly opened
+  drawer now locks instead of ending the session.
+  - The C++ `SessionConfig` carries only the four upstream verbs, so there is
+    no `session.icons.lock` or `session.commands.lock` to read. The button
+    names its icon and `omarchy-caelestia-lock` directly. Adding the config
+    keys would mean a plugin rebuild for one button.
+  - `SessionButton.exec()` now closes the drawer afterwards. The other four
+    take the session with them so it never mattered; unlocking would otherwise
+    reveal the drawer still open.
+  - `session.commands.logout` and `session.icons.logout` are gone from
+    `~/.config/caelestia/shell.json`, because nothing reads them any more.
+    Logout is still on the omarchy menu (`SUPER+SHIFT+SPACE`).

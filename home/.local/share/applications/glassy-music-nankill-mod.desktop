@@ -1,0 +1,15 @@
+# Local override of the packaged entry (/usr/share/applications/
+# glassy-music-nankill-mod.desktop). Renames the launcher entry from
+# "Glassy Music" to "Youtube Music" so it is findable by what it actually is,
+# and adds a Keywords line so "glassy" still matches. Regenerate by copying the
+# packaged file and re-applying Name/Keywords if a package update changes Exec.
+[Desktop Entry]
+Name=Youtube Music
+Exec=glassy-music-nankill
+Terminal=false
+Type=Application
+Icon=glassy-music-nankill-mod
+StartupWMClass=nankill.xyz.glassymusic.mod
+Comment=YouTube Music desktop player (Glassy Music)
+Keywords=youtube;music;ytm;glassy;
+Categories=AudioVideo;

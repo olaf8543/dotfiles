@@ -1,4 +1,4 @@
 # This file contains fish universal variable definitions.
 # VERSION: 3.0
 SETUVAR __fish_initialized:4300
-SETUVAR fish_user_paths:/home/oh/\x2edotfiles/scripts\x1e/home/oh/pyvenv/bin\x1e/home/oh/scripts
+SETUVAR fish_user_paths:/home/oh/dotfiles/scripts\x1e/home/oh/\x2edotfiles/scripts\x1e/home/oh/pyvenv/bin\x1e/home/oh/scripts

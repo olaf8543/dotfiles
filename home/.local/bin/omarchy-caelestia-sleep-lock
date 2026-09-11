@@ -1,0 +1,101 @@
+#!/bin/bash
+
+# Lock with caelestia-shell and wait until the compositor reports the session
+# secure, so logind does not suspend into an exposed desktop.
+#
+# Ported from omarchy-system-sleep-lock, which polls the omarchy.lock plugin.
+# Caelestia's SessionManager listens for PrepareForSleep but holds no delay
+# inhibitor of its own, so its lockBeforeSleep setting races the suspend and is
+# left off; this script plus omarchy-caelestia-sleep-monitor is the inhibitor.
+
+set -uo pipefail
+
+SHELL_DIR="$HOME/shell"
+
+# Overrunning the budget is the failure this whole path exists to prevent:
+# logind stops honouring the inhibitor and suspends mid-lock.
+budget_cap_ms=12000
+poll_interval=0.1
+
+now_ms() {
+  # EPOCHREALTIME renders with the locale's decimal separator, so drop every
+  # non-digit rather than assuming a period.
+  echo $((10#${EPOCHREALTIME//[!0-9]/} / 1000))
+}
+
+# logind decides how long a delay inhibitor may hold the machine, so ask rather
+# than assume. Leaving it a fifth of its own window to deliver PrepareForSleep
+# and act on the release gives 4s at the 5s default and 12s at omarchy's 15s.
+derive_budget_ms() {
+  local window
+
+  window=$(timeout --kill-after=0.1s 1s busctl get-property \
+    org.freedesktop.login1 /org/freedesktop/login1 \
+    org.freedesktop.login1.Manager InhibitDelayMaxUSec 2> /dev/null)
+  window=${window##* }
+
+  # An unreadable window means we cannot know, so assume logind's own default.
+  if [[ ! ${window} =~ ^[0-9]+$ ]] || ((window <= 0)); then
+    window=5000000
+  fi
+
+  window=$((window / 1000 * 4 / 5))
+  if ((window > budget_cap_ms)); then
+    window=${budget_cap_ms}
+  fi
+
+  echo "${window}"
+}
+
+request_lock() {
+  timeout --kill-after=0.1s 1s \
+    qs -p "${SHELL_DIR}" ipc call lock lock > /dev/null 2>&1 || true
+}
+
+is_secure() {
+  local reply
+
+  reply=$(timeout --kill-after=0.1s 0.5s \
+    qs -p "${SHELL_DIR}" ipc call lock isSecure 2> /dev/null)
+  [[ ${reply} == "true" ]]
+}
+
+sync_clamshell() {
+  # Lid transitions can temporarily stall Hyprland IPC. Best effort: the lid
+  # binding and the monitor watcher also reconcile clamshell state.
+  timeout --kill-after=0.1s 0.4s \
+    omarchy-hyprland-monitor-clamshell > /dev/null 2>&1 || true
+}
+
+# logind suspends whether or not this wait succeeded, so a failure here means
+# the machine slept with the session exposed. The notification is the only way
+# anyone finds out, and it lands on the screen they unlock into.
+report_unsecured() {
+  printf 'omarchy-caelestia-sleep-lock: suspending without a secure lock (%s)\n' \
+    "$1" >&2
+
+  omarchy-notification-send -u critical -g 󰌾 \
+    "Screen did not lock before suspend" \
+    "The session was left unlocked ($1)." > /dev/null 2>&1 || true
+
+  exit 1
+}
+
+budget_ms=$(derive_budget_ms)
+deadline_ms=$(($(now_ms) + budget_ms))
+
+# Request the lock before touching monitor state, so a stuck Hyprland IPC call
+# cannot consume the window before Quickshell has begun securing the session.
+request_lock
+sync_clamshell
+
+while (($(now_ms) < deadline_ms)); do
+  if is_secure; then
+    exit 0
+  fi
+
+  request_lock
+  sleep "${poll_interval}"
+done
+
+report_unsecured "the shell did not secure the session within ${budget_ms}ms"

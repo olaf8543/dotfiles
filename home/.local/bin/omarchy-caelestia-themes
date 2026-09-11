@@ -1,0 +1,552 @@
+#!/usr/bin/python3
+"""Turn every caelestia colour scheme into an Omarchy theme.
+
+Caelestia ships ~30 hand-tuned Material 3 schemes and used to apply them with
+`caelestia scheme set`. That path is gone here: Omarchy owns colour, and the
+bridge (omarchy-caelestia-scheme) walks the other way, mapping the active
+Omarchy theme onto caelestia's tokens. This script closes the loop, writing one
+Omarchy theme per caelestia scheme into ~/.config/omarchy/themes, so the old
+schemes are pickable from the same theme menu as everything else and retint the
+terminal, btop, Chromium, GTK and the rest along with the shell.
+
+Each generated theme carries two colour files:
+
+  colors.toml           Omarchy's semantic palette, derived from the scheme.
+                        This is what every Omarchy template reads.
+  caelestia-scheme.json The original Material 3 tokens, verbatim. The bridge
+                        prefers this over re-deriving them, so the shell gets
+                        the scheme exactly as caelestia authored it.
+
+Wallpaper is the one thing a colour scheme cannot supply, so each theme gets
+its backgrounds from two places. Where Omarchy already ships a theme of the
+same name -- gruvbox, nord, tokyo-night, catppuccin, rose-pine, everforest --
+its wallpapers are linked in, and caelestia's own wallpaper goes to the
+caelestia scheme. Every theme also gets a mesh gradient painted from its
+palette, which is all the seven schemes with no counterpart have. Anything you
+drop in ~/.config/omarchy/backgrounds/<theme-slug>/ joins the cycle too, and
+sorts ahead of the painted one.
+
+Re-runnable. Colour files and wallpaper links are rewritten every time, painted
+images only when missing or under --force, and theme directories for schemes
+that no longer exist are removed.
+"""
+
+import argparse
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+THEMES_DIR = os.path.expanduser("~/.config/omarchy/themes")
+USER_BACKGROUNDS_DIR = os.path.expanduser("~/.config/omarchy/backgrounds")
+OMARCHY_THEMES_DIR = os.path.join(os.environ.get("OMARCHY_PATH", "/usr/share/omarchy"), "themes")
+MARKER = "caelestia-scheme.json"
+
+# Caelestia's own wallpaper, for the scheme named after it. The checkout comes
+# first because that is the shell actually running here; the packaged copy is
+# the fallback on a machine without one.
+CAELESTIA_WALLPAPERS = (
+    os.path.expanduser("~/shell/assets/wallpaper.webp"),
+    "/etc/xdg/quickshell/caelestia/assets/wallpaper.webp",
+)
+
+# Where a caelestia scheme and an Omarchy theme are the same theme, borrow the
+# wallpapers. Keyed by (family, flavour); a None flavour catches the rest of
+# the family, so every catppuccin but latte takes the dark theme's set.
+#
+# Below the divider are the families Omarchy has no theme of the same name for.
+# They used to get nothing but the painted gradient, which reads as a smear of
+# colour in a picker that shows wallpapers. Each is pointed at the Omarchy
+# theme whose colors.toml is nearest its own, measured as the RGB distance
+# across background, foreground and accent, with ties broken towards the theme
+# of the right hue and away from one already serving three families. Re-measure
+# with that rule rather than by taste if Omarchy's theme set changes.
+WALLPAPER_SOURCES = {
+    ("catppuccin", "latte"): "catppuccin-latte",
+    ("catppuccin", None): "catppuccin",
+    ("everforest", None): "everforest",
+    ("gruvbox", None): "gruvbox",
+    ("nord", None): "nord",
+    ("rosepine", None): "rose-pine",
+    ("tokyonight", None): "tokyo-night",
+    # No Omarchy theme of the same name; nearest palette instead.
+    ("darkgreen", None): "osaka-jade",
+    ("dracula", None): "catppuccin",
+    ("everblush", None): "hackerman",
+    ("oldworld", None): "lumon",
+    ("onedark", None): "lumon",
+    ("shadotheme", None): "catppuccin",
+    ("solarized", None): "nord",
+}
+
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp")
+
+BACKGROUND_SIZE = "2560x1440"
+PREVIEW_SIZE = (1800, 1012)
+
+# Flavour names that say nothing once the family is in the slug. Caelestia uses
+# "default" for a single-flavour scheme and "medium" for the middle of a
+# hard/medium/soft set, and neither earns a word in a theme menu.
+IMPLICIT_FLAVOURS = ("default", "medium")
+
+
+def scheme_data_dir() -> str:
+    try:
+        from caelestia.utils.paths import scheme_data_dir as path
+
+        return str(path)
+    except ImportError:
+        pass
+
+    # The caelestia CLI is a plain pacman package, so its data directory sits
+    # next to whichever python3 the distro built it against. Find it rather
+    # than pinning a version that an update will move.
+    for candidate in sorted(glob.glob("/usr/lib/python3*/site-packages/caelestia/data/schemes")):
+        return candidate
+
+    return ""
+
+
+def discover_schemes(root: str) -> list[dict[str, str]]:
+    """Every <family>/<flavour>/<mode>.txt caelestia ships, with its slug."""
+    found = []
+    for family in sorted(os.listdir(root)):
+        family_dir = os.path.join(root, family)
+        if not os.path.isdir(family_dir):
+            continue
+
+        for flavour in sorted(os.listdir(family_dir)):
+            flavour_dir = os.path.join(family_dir, flavour)
+            if not os.path.isdir(flavour_dir):
+                continue
+
+            modes = sorted(f[:-4] for f in os.listdir(flavour_dir) if f.endswith(".txt"))
+            for mode in modes:
+                found.append(
+                    {
+                        "family": family,
+                        "flavour": flavour,
+                        "mode": mode,
+                        "path": os.path.join(flavour_dir, f"{mode}.txt"),
+                        "slug": slug_for(family, flavour, mode, modes),
+                    }
+                )
+    return found
+
+
+def slug_for(family: str, flavour: str, mode: str, modes: list[str]) -> str:
+    """Theme directory name, which Omarchy title-cases into the menu entry."""
+    parts = ["caelestia"]
+    if family != "caelestia":
+        parts.append(family)
+    if flavour not in IMPLICIT_FLAVOURS:
+        parts.append(flavour)
+    # Only a flavour that ships both modes needs the mode spelled out; rosepine
+    # dawn is light and says so in its own name.
+    if mode == "light" and len(modes) > 1:
+        parts.append("light")
+    return "-".join(parts)
+
+
+def read_scheme(path: str) -> dict[str, str]:
+    colours = {}
+    with open(path) as f:
+        for line in f:
+            name, _, value = line.strip().partition(" ")
+            if name and value:
+                colours[name] = value.strip().lstrip("#").lower()
+    return colours
+
+
+def rgb(hexstr: str) -> tuple[int, int, int]:
+    return int(hexstr[0:2], 16), int(hexstr[2:4], 16), int(hexstr[4:6], 16)
+
+
+def hexs(r: float, g: float, b: float) -> str:
+    clamp = lambda v: max(0, min(255, round(v)))
+    return f"{clamp(r):02x}{clamp(g):02x}{clamp(b):02x}"
+
+
+def mix(a: str, b: str, t: float) -> str:
+    ar, ag, ab = rgb(a)
+    br, bg, bb = rgb(b)
+    return hexs(ar + (br - ar) * t, ag + (bg - ag) * t, ab + (bb - ab) * t)
+
+
+def luminance(c: str) -> float:
+    r, g, b = rgb(c)
+    return 0.299 * r + 0.587 * g + 0.114 * b
+
+
+def step_down(candidate: str, base: str, fallback: float) -> str:
+    """`candidate` when it really is darker than `base`, else a mix towards black.
+
+    Omarchy's dark_background and darker_background are steps towards black in
+    a light theme as much as in a dark one, but Material 3's surface ladder
+    only has a raised direction: surfaceContainerLowest is the darkest tone in
+    a dark scheme and pure white in a light one. Take the scheme's own tone
+    when it goes the right way and derive one when it does not.
+    """
+    return candidate if luminance(candidate) < luminance(base) else mix(base, "000000", fallback)
+
+
+def gen_colors_toml(c: dict[str, str], mode: str) -> str:
+    """Omarchy's semantic palette, read out of caelestia's Material 3 tokens.
+
+    Most of this is the inverse of what the bridge does in the other direction,
+    so a palette survives a round trip. Four mappings are not: see step_down
+    for the background ladder, and below for the rest.
+
+    The ANSI names come from term1..term14 rather than from the M3 error and
+    success roles, because those sixteen are the colours caelestia pushes into
+    a terminal, and a caelestia theme that renders code in someone else's red
+    is not the theme. Omarchy then pins color0 to background and color7 to
+    foreground for every theme, so term0 and term7 are dropped; that rule is
+    not ours to bend.
+
+    light_foreground sits halfway between foreground and bright_foreground
+    rather than taking onSecondaryContainer, which the bridge fills it from.
+    That role is a text colour but not always a neutral one -- caelestia's
+    tokyonight puts green there -- and btop draws its graph labels in it.
+
+    selection_foreground is left out. Omarchy defaults it to bright_foreground,
+    which is where the bridge reads it from anyway.
+    """
+    dark_background = step_down(c["surfaceDim"], c["background"], 0.12)
+
+    palette = {
+        "mode": mode,
+        "accent": c["primary"],
+        "selection": c["primaryContainer"],
+        "muted": c["outline"],
+        "background": c["background"],
+        "dark_background": dark_background,
+        "darker_background": step_down(c["surfaceContainerLowest"], dark_background, 0.12),
+        "lighter_background": c["surfaceContainerHighest"],
+        "foreground": c["onSurface"],
+        "dark_foreground": c["onSurfaceVariant"],
+        "light_foreground": mix(c["onSurface"], c["term15"], 0.5),
+        "bright_foreground": c["term15"],
+        "red": c["term1"],
+        "green": c["term2"],
+        "yellow": c["term3"],
+        "blue": c["term4"],
+        "magenta": c["term5"],
+        "cyan": c["term6"],
+        "orange": c.get("peach", mix(c["term1"], c["term3"], 0.5)),
+        "bright_red": c["term9"],
+        "bright_green": c["term10"],
+        "bright_yellow": c["term11"],
+        "bright_blue": c["term12"],
+        "bright_magenta": c["term13"],
+        "bright_cyan": c["term14"],
+    }
+
+    groups = [
+        ["mode"],
+        ["accent", "selection", "muted"],
+        ["background", "dark_background", "darker_background", "lighter_background"],
+        ["foreground", "dark_foreground", "light_foreground", "bright_foreground"],
+        ["red", "green", "yellow", "blue", "magenta", "cyan", "orange"],
+        ["bright_red", "bright_green", "bright_yellow", "bright_blue", "bright_magenta", "bright_cyan"],
+    ]
+
+    out = ["# Generated by omarchy-caelestia-themes. Edits are overwritten.", ""]
+    for group in groups:
+        for key in group:
+            value = palette[key]
+            out.append(f'{key} = "{value}"' if key == "mode" else f'{key} = "#{value}"')
+        out.append("")
+    return "\n".join(out)
+
+
+def run_magick(args: list[str]) -> bool:
+    # Flat colour and smooth gradients both fall apart under PNG's adaptive
+    # filters: the same image is 1.9 MB filtered and 155 KB unfiltered.
+    encode = ["-depth", "8", "-define", "png:compression-level=9", "-define", "png:compression-filter=0"]
+    result = subprocess.run(["magick", *args[:-1], *encode, args[-1]], capture_output=True, text=True)
+    if result.returncode != 0:
+        print(f"magick failed: {result.stderr.strip().splitlines()[-1:]}", file=sys.stderr)
+    return result.returncode == 0
+
+
+def paint_background(c: dict[str, str], path: str) -> bool:
+    """A mesh gradient: four accent blobs sunk into the background colour.
+
+    Painted small and blown up rather than blurred at full size, which is the
+    difference between a fifth of a second and half a minute. Each accent is
+    mixed a long way towards the background first, so the result reads as a
+    tinted wall rather than as four coloured balls.
+    """
+    bg = c["background"]
+    toward_bg = 0.68 if luminance(bg) < 128 else 0.78
+
+    # Position, radius, colour. Off-centre and different sizes, so the seams
+    # between them land somewhere other than the middle of the screen.
+    blobs = [
+        (250, 40, 70, mix(c["tertiary"], bg, toward_bg)),
+        (60, 150, 85, mix(c["primary"], bg, toward_bg)),
+        (190, 170, 55, mix(c["primaryContainer"], bg, toward_bg * 0.5)),
+        (300, 160, 35, mix(c["secondary"], bg, toward_bg + 0.12)),
+    ]
+
+    args = ["-size", "320x180", f"xc:#{bg}"]
+    for x, y, radius, colour in blobs:
+        args.extend(["-fill", f"#{colour}", "-draw", f"circle {x},{y} {x},{y + radius}"])
+    args.extend(["-blur", "0x22", "-resize", f"{BACKGROUND_SIZE}!", path])
+    return run_magick(args)
+
+
+def wallpaper_sources(scheme: dict[str, str]) -> list[str]:
+    """Real wallpapers for this scheme, when anything on the machine has any."""
+    if scheme["family"] == "caelestia":
+        return [path for path in CAELESTIA_WALLPAPERS if os.path.isfile(path)][:1]
+
+    theme = WALLPAPER_SOURCES.get((scheme["family"], scheme["flavour"]))
+    if theme is None:
+        theme = WALLPAPER_SOURCES.get((scheme["family"], None))
+    if theme is None:
+        return []
+
+    source = os.path.join(OMARCHY_THEMES_DIR, theme, "backgrounds")
+    if not os.path.isdir(source):
+        return []
+
+    return [
+        os.path.join(source, name)
+        for name in sorted(os.listdir(source))
+        if name.lower().endswith(IMAGE_SUFFIXES)
+    ]
+
+
+def link_wallpapers(scheme: dict[str, str]) -> int:
+    """Point ~/.config/omarchy/backgrounds/<slug>/ at those wallpapers.
+
+    Omarchy scans that directory alongside the theme's own, so linking rather
+    than copying keeps 90 MB of Omarchy's wallpapers in one place. It also
+    sorts before the theme directory, which is what puts a photograph ahead of
+    the painted gradient in the cycle.
+
+    Only symlinks are pruned. A real file in there is one you put there.
+    """
+    directory = os.path.join(USER_BACKGROUNDS_DIR, scheme["slug"])
+    sources = wallpaper_sources(scheme)
+
+    if not sources and not os.path.isdir(directory):
+        return 0
+
+    os.makedirs(directory, exist_ok=True)
+    wanted = {os.path.basename(source): source for source in sources}
+
+    for name in os.listdir(directory):
+        path = os.path.join(directory, name)
+        if os.path.islink(path) and wanted.get(name) != os.readlink(path):
+            os.unlink(path)
+
+    for name, source in wanted.items():
+        path = os.path.join(directory, name)
+        if not os.path.exists(path) and not os.path.islink(path):
+            os.symlink(source, path)
+
+    return len(wanted)
+
+
+def paint_preview(c: dict[str, str], path: str) -> bool:
+    """A palette card, sized like the screenshots Omarchy's own themes ship.
+
+    Every swatch is outlined, because a container role often lands on the
+    surface it sits over and an unoutlined swatch would just vanish -- which
+    reads as a broken preview rather than as the two colours being that close.
+    """
+    width, height = PREVIEW_SIZE
+    bar, margin = 110, 100
+    left, right = bar + margin, width - margin
+    args = ["-size", f"{width}x{height}", f'xc:#{c["background"]}', "-strokewidth", "3"]
+
+    def rect(colour: str, x1: int, y1: int, x2: int, y2: int, radius: int = 16) -> None:
+        args.extend(
+            [
+                "-fill",
+                f"#{colour}",
+                "-stroke",
+                f'#{c["outlineVariant"]}',
+                "-draw",
+                f"roundrectangle {x1},{y1} {x2},{y2} {radius},{radius}",
+            ]
+        )
+
+    # The bar down the left, with the workspace pills the shell draws in it.
+    args.extend(["-fill", f'#{c["surfaceContainer"]}', "-stroke", "none", "-draw", f"rectangle 0,0 {bar},{height}"])
+    for i, colour in enumerate((c["primary"], c["secondary"], c["outline"], c["outline"])):
+        rect(colour, 34, 70 + i * 76, 76, 116 + i * 76, 12)
+
+    # A panel, the way a drawer sits over the desktop.
+    panel_bottom = 700
+    args.extend(
+        [
+            "-fill",
+            f'#{c["surfaceContainerHigh"]}',
+            "-stroke",
+            f'#{c["outlineVariant"]}',
+            "-draw",
+            f"roundrectangle {left},110 {right},{panel_bottom} 30,30",
+        ]
+    )
+
+    roles = [
+        c["primary"],
+        c["primaryContainer"],
+        c["secondary"],
+        c["secondaryContainer"],
+        c["tertiary"],
+        c["tertiaryContainer"],
+        c["error"],
+        c["success"],
+        c["onSurface"],
+        c["onSurfaceVariant"],
+    ]
+    swatch_w, swatch_h, gap = 240, 210, 28
+    grid_left = left + (right - left - (5 * swatch_w + 4 * gap)) // 2
+    grid_top = 110 + (panel_bottom - 110 - (2 * swatch_h + gap)) // 2
+    for i, colour in enumerate(roles):
+        x = grid_left + (i % 5) * (swatch_w + gap)
+        y = grid_top + (i // 5) * (swatch_h + gap)
+        rect(colour, x, y, x + swatch_w, y + swatch_h)
+
+    # The sixteen terminal colours, in the order a terminal numbers them.
+    strip = (right - left) // 16
+    for i in range(16):
+        x = left + i * strip
+        rect(c[f"term{i}"], x, height - 240, x + strip - 14, height - 110)
+
+    args.append(path)
+    return run_magick(args)
+
+
+def write_atomic(path: str, text: str) -> None:
+    directory = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def install(scheme: dict[str, str], force: bool) -> bool:
+    colours = read_scheme(scheme["path"])
+    theme_dir = os.path.join(THEMES_DIR, scheme["slug"])
+    backgrounds = os.path.join(theme_dir, "backgrounds")
+    os.makedirs(backgrounds, exist_ok=True)
+
+    write_atomic(os.path.join(theme_dir, "colors.toml"), gen_colors_toml(colours, scheme["mode"]))
+    write_atomic(
+        os.path.join(theme_dir, MARKER),
+        json.dumps(
+            {
+                "name": scheme["family"],
+                "flavour": scheme["flavour"],
+                "mode": scheme["mode"],
+                "variant": "tonalspot",
+                "colours": colours,
+            },
+            indent=2,
+        )
+        + "\n",
+    )
+
+    ok = True
+    link_wallpapers(scheme)
+
+    background = os.path.join(backgrounds, f'{scheme["slug"]}.png')
+    if force or not os.path.exists(background):
+        ok = paint_background(colours, background) and ok
+
+    preview = os.path.join(theme_dir, "preview.png")
+    if force or not os.path.exists(preview):
+        ok = paint_preview(colours, preview) and ok
+
+    return ok
+
+
+def prune(keep: set[str]) -> list[str]:
+    """Drop themes this script generated for a scheme caelestia no longer has."""
+    removed = []
+    for name in sorted(os.listdir(THEMES_DIR)):
+        path = os.path.join(THEMES_DIR, name)
+        if name in keep or not os.path.isdir(path) or os.path.islink(path):
+            continue
+        if os.path.exists(os.path.join(path, MARKER)):
+            shutil.rmtree(path)
+            unlink_wallpapers(name)
+            removed.append(name)
+    return removed
+
+
+def unlink_wallpapers(slug: str) -> None:
+    """Take back the links for a theme being removed, and nothing else.
+
+    A real file under ~/.config/omarchy/backgrounds/<slug>/ is one the user put
+    there, so the directory only goes when taking the links back empties it.
+    """
+    directory = os.path.join(USER_BACKGROUNDS_DIR, slug)
+    if not os.path.isdir(directory):
+        return
+
+    for name in os.listdir(directory):
+        path = os.path.join(directory, name)
+        if os.path.islink(path):
+            os.unlink(path)
+
+    if not os.listdir(directory):
+        os.rmdir(directory)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Install caelestia's colour schemes as Omarchy themes")
+    parser.add_argument("--force", action="store_true", help="repaint backgrounds and previews that already exist")
+    parser.add_argument("--list", action="store_true", help="print the theme slugs and exit")
+    args = parser.parse_args()
+
+    root = scheme_data_dir()
+    if not root or not os.path.isdir(root):
+        print("caelestia's scheme data is not installed; is caelestia-cli missing?", file=sys.stderr)
+        return 1
+
+    schemes = discover_schemes(root)
+    if not schemes:
+        print(f"no schemes found under {root}", file=sys.stderr)
+        return 1
+
+    if args.list:
+        for scheme in schemes:
+            print(f'{scheme["slug"]}\t{scheme["family"]} {scheme["flavour"]} {scheme["mode"]}')
+        return 0
+
+    if shutil.which("magick") is None:
+        print("imagemagick is not installed; backgrounds and previews need it", file=sys.stderr)
+        return 1
+
+    os.makedirs(THEMES_DIR, exist_ok=True)
+
+    failed = []
+    for scheme in schemes:
+        if not install(scheme, args.force):
+            failed.append(scheme["slug"])
+
+    removed = prune({scheme["slug"] for scheme in schemes})
+    linked = sum(1 for scheme in schemes if wallpaper_sources(scheme))
+
+    print(f"{len(schemes)} caelestia themes installed in {THEMES_DIR}")
+    print(f"{linked} of them borrow real wallpapers; the rest have a painted one only")
+    if removed:
+        print(f"removed {len(removed)}: {', '.join(removed)}")
+    if failed:
+        print(f"images failed for: {', '.join(failed)}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
