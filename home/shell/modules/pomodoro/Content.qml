@@ -44,11 +44,6 @@ Item {
         screenState.pomodoro = false;
     }
 
-    // Key hints, joined so a line wraps between hints and never inside one.
-    function hints(groups: list<string>): string {
-        return groups.map(group => group.replace(/ /g, "\u00a0")).join("   ");
-    }
-
     function stepTab(delta: int): void {
         currentTab = ((currentTab + delta) % tabs.length + tabs.length) % tabs.length;
     }
@@ -165,20 +160,6 @@ Item {
                 visible: root.currentTab === 1
                 onEditingFinished: root.forceActiveFocus()
             }
-        }
-
-        StyledText {
-            Layout.preferredWidth: root.contentWidth
-            text: {
-                if (root.currentTab === 0)
-                    return root.hints([qsTr("h l pick"), qsTr("enter press"), qsTr("space start/pause"), qsTr("0 reset"), qsTr("+ - minute"), qsTr("tab settings")]);
-                if (settings.editing)
-                    return root.hints([qsTr("type a number"), qsTr("enter save"), qsTr("esc back")]);
-                return root.hints([qsTr("j k pick"), qsTr("h l change"), qsTr("enter toggle/type"), qsTr("0 default"), qsTr("tab timer")]);
-            }
-            font: Tokens.font.label.small
-            color: Colours.palette.m3outline
-            wrapMode: Text.WordWrap
         }
     }
 }
