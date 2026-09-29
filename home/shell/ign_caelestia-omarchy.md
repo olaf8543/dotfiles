@@ -988,3 +988,32 @@ client any more.
   - `session.commands.logout` and `session.icons.logout` are gone from
     `~/.config/caelestia/shell.json`, because nothing reads them any more.
     Logout is still on the omarchy menu (`SUPER+SHIFT+SPACE`).
+
+## Pomodoro timer on the bar (2026-09-29)
+
+- A `"pomodoro"` bar entry, placed above the tray in `shell.json`, ported from
+  the `pnkm0nk.omodoro` omarchy plugin without its task list and stats. The
+  tasks board already covers tasks. The entry shows the session's icon, plus
+  the minutes left once a session is underway: primary while focusing,
+  tertiary on a break, dimmed when paused. Clicking it starts or pauses.
+  Hovering opens the full timer, which has a wavy ring, the cycle dots,
+  reset / play / +1 min / skip, and the settings.
+- `services/PomodoroTimer.qml` owns all of it. The name is not `Pomodoro`
+  because the bar entry and the popout already use that name, and a singleton
+  sharing it makes the popout's `Content.qml` fail to load ("Composite
+  Singleton Type Pomodoro is not creatable"). The countdown is a deadline read
+  against `Time`, so a suspend or a shell restart mid-session loses nothing.
+  `ServiceLoader` warms it, so a restored session still ends on time with the
+  entry turned off.
+- Settings live in `~/.config/caelestia/pomodoro.json`, next to `shell.json`,
+  so they are in dotfiles. The popout writes that file and hand edits
+  hot-reload. They are not `shell.json` keys because those would need a plugin
+  rebuild. The running session lives in
+  `~/.local/state/caelestia/pomodoro.json`, and the service writes it on
+  transitions only.
+- When a session ends, the shell plays `alarm-clock-elapsed.oga` through
+  `pw-play` and sends one `notify-send`. If the next session auto-starts, the
+  notification is normal. If it waits for you, it is critical and carries an
+  `omarchy-exec-argv` hint, so clicking it runs `ipc call pomodoro start`.
+- IPC: `qs -p ~/shell ipc call pomodoro toggle | start | pause | reset | skip |
+  addMinutes <n> | status`. No keybind yet.

@@ -20,6 +20,7 @@ PageBase {
             logo: qsTr("Omarchy logo"),
             workspaces: qsTr("Workspaces"),
             minimized: qsTr("Minimised windows"),
+            pomodoro: qsTr("Pomodoro timer"),
             activeWindow: qsTr("Active window"),
             spacer: qsTr("Spacer"),
             tray: qsTr("System tray"),

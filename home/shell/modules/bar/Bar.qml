@@ -68,8 +68,8 @@ ColumnLayout {
                 popouts.hasCurrent = false;
                 tray.expanded = true;
             }
-        } else if (id === "minimized") {
-            // No Config.bar.popouts key for this one: adding it would need a
+        } else if (id === "minimized" || id === "pomodoro") {
+            // No Config.bar.popouts key for these: adding one would need a
             // plugin rebuild (see barconfig.hpp).
             popouts.currentName = id;
             popouts.currentCenter = (ch.item as Item).mapToItem(root, 0, (ch.item as Item).implicitHeight / 2).y ?? 0;
@@ -162,6 +162,14 @@ ColumnLayout {
 
                     Minimized {
                         objectName: "taskbarMinimized"
+                    }
+                }
+            }
+            DelegateChoice {
+                roleValue: "pomodoro"
+                delegate: EntryWrapper {
+                    Pomodoro {
+                        objectName: "taskbarPomodoro"
                     }
                 }
             }

@@ -12,6 +12,9 @@ Scope {
         Notifs;
         Players;
         Brightness;
+        // A session restored from disk must end, and notify, on time even
+        // with the bar entry turned off.
+        PomodoroTimer;
         Weather.reload();
 
         if (GlobalConfig.utilities.vpn.enabled)

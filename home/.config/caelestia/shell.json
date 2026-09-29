@@ -40,6 +40,10 @@
             },
             {
                 "enabled": true,
+                "id": "pomodoro"
+            },
+            {
+                "enabled": true,
                 "id": "tray"
             },
             {
