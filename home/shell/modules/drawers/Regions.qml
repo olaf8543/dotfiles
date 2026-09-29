@@ -52,6 +52,12 @@ Region {
     }
 
     R {
+        panel: root.panels.pomodoro
+        y: root.win.height - height
+        height: panel.height * (1 - root.panels.pomodoro.offsetScale) + root.borderThickness
+    }
+
+    R {
         panel: root.panels.messages
         x: root.win.width - width
         width: panel.width * (1 - root.panels.messages.offsetScale) + root.borderThickness

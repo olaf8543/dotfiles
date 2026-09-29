@@ -14,6 +14,7 @@ PersistentProperties {
     property bool tasks
     property bool messages
     property bool calendar
+    property bool pomodoro
     property bool menu
 
     // Whether the OSD is showing the equaliser instead of the volume and

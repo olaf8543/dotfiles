@@ -30,15 +30,28 @@ Singleton {
     // Where the running session is kept, so a restart resumes it.
     readonly property string statePath: `${Paths.state}/pomodoro.json`
 
-    property int workMinutes: 25
-    property int shortBreakMinutes: 5
-    property int longBreakMinutes: 15
+    // What a missing or unreadable settings file means, and what the
+    // drawer's 0 key puts a setting back to.
+    readonly property var defaults: ({
+            workMinutes: 25,
+            shortBreakMinutes: 5,
+            longBreakMinutes: 15,
+            longBreakEvery: 4,
+            autoStartBreaks: true,
+            autoStartWork: false,
+            notify: true,
+            sound: true
+        })
+
+    property int workMinutes: defaults.workMinutes
+    property int shortBreakMinutes: defaults.shortBreakMinutes
+    property int longBreakMinutes: defaults.longBreakMinutes
     // Focus sessions per cycle; the last one in a cycle earns the long break.
-    property int longBreakEvery: 4
-    property bool autoStartBreaks: true
-    property bool autoStartWork: false
-    property bool notify: true
-    property bool sound: true
+    property int longBreakEvery: defaults.longBreakEvery
+    property bool autoStartBreaks: defaults.autoStartBreaks
+    property bool autoStartWork: defaults.autoStartWork
+    property bool notify: defaults.notify
+    property bool sound: defaults.sound
 
     // "work" | "shortBreak" | "longBreak"
     property string mode: "work"
@@ -174,6 +187,19 @@ Singleton {
         persistSettings();
     }
 
+    // Any key of `defaults`, for a caller that walks them as a list. The
+    // three durations go through setMinutes so an unstarted session follows.
+    function setSetting(key: string, value: var): void {
+        if (key === "workMinutes")
+            setMinutes("work", value);
+        else if (key === "shortBreakMinutes")
+            setMinutes("shortBreak", value);
+        else if (key === "longBreakMinutes")
+            setMinutes("longBreak", value);
+        else
+            setOption(key, value);
+    }
+
     function enter(next: string, autoStart: bool): void {
         running = false;
         mode = next;
@@ -268,14 +294,14 @@ Singleton {
         const wasIdle = !active;
         const minutes = (value, fallback) => Number.isInteger(value) && value > 0 ? value : fallback;
         const flag = (value, fallback) => typeof value === "boolean" ? value : fallback;
-        workMinutes = minutes(data.workMinutes, 25);
-        shortBreakMinutes = minutes(data.shortBreakMinutes, 5);
-        longBreakMinutes = minutes(data.longBreakMinutes, 15);
-        longBreakEvery = minutes(data.longBreakEvery, 4);
-        autoStartBreaks = flag(data.autoStartBreaks, true);
-        autoStartWork = flag(data.autoStartWork, false);
-        notify = flag(data.notify, true);
-        sound = flag(data.sound, true);
+        workMinutes = minutes(data.workMinutes, defaults.workMinutes);
+        shortBreakMinutes = minutes(data.shortBreakMinutes, defaults.shortBreakMinutes);
+        longBreakMinutes = minutes(data.longBreakMinutes, defaults.longBreakMinutes);
+        longBreakEvery = minutes(data.longBreakEvery, defaults.longBreakEvery);
+        autoStartBreaks = flag(data.autoStartBreaks, defaults.autoStartBreaks);
+        autoStartWork = flag(data.autoStartWork, defaults.autoStartWork);
+        notify = flag(data.notify, defaults.notify);
+        sound = flag(data.sound, defaults.sound);
 
         const firstLoad = !settingsLoaded;
         settingsLoaded = true;

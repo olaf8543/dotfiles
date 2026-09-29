@@ -34,6 +34,7 @@ hl.unbind("SUPER + SHIFT + W")
 hl.unbind("SUPER + SHIFT + G")
 hl.unbind("SUPER + SHIFT + M")
 hl.unbind("SUPER + SHIFT + N")
+hl.unbind("SUPER + SHIFT + P")
 hl.unbind("SUPER + SHIFT + S")
 hl.unbind("SUPER + SHIFT + SLASH")
 hl.unbind("SUPER + SHIFT + SPACE")
@@ -43,6 +44,7 @@ hl.unbind("SUPER + CTRL + B")
 hl.unbind("SUPER + CTRL + T")
 hl.unbind("SUPER + CTRL + V")
 hl.unbind("SUPER + CTRL + W")
+hl.unbind("SUPER + P")
 hl.unbind("XF86Calculator")
 
 -- Focus with vim keys.
@@ -77,6 +79,8 @@ o.bind("SUPER + SHIFT + SLASH", "Passwords", { launch = "bitwarden" })
 o.bind("SUPER + SHIFT + SEMICOLON", "TempFile", os.getenv("HOME") .. "/dotfiles/scripts/tempfile")
 o.bind("SUPER + ALT + T", "Tag current song",
     "xdg-terminal-exec --app-id=TUI.float -e " .. os.getenv("HOME") .. "/scripts/tagsong")
+o.bind("SUPER + Q", "Quick Question",
+    "xdg-terminal-exec --app-id=TUI.float -e pi --model gpt-5.6-luna")
 
 -- Web apps.
 o.bind("SUPER + SHIFT + G", "Gmail", { webapp = "https://mail.google.com" })
@@ -93,6 +97,10 @@ o.bind("SUPER + CTRL + B", "Show battery remaining", "omarchy-notification-batte
 -- Capture and clipboard.
 o.bind("SUPER + SHIFT + S", "Screenshot region to clipboard", "omarchy-capture-screenshot region")
 o.bind("SUPER + CTRL + V", "Clipboard", "xdg-terminal-exec --app-id=clipse -e clipse")
+
+-- Pseudotile moves off SUPER+P, which opens the pomodoro drawer below. It
+-- takes the key Google Photos had.
+o.bind("SUPER + SHIFT + P", "Pseudo window", hl.dsp.window.pseudo())
 
 -- Special workspaces.
 o.bind("SUPER + G", "Minimize window", hl.dsp.window.move({
@@ -165,6 +173,11 @@ o.bind("SUPER + SHIFT + C", "Calendar", caelestia_ipc .. "drawers toggle calenda
 -- gtasks TUI; the caelestia panel replaces that window, drives the same board
 -- through `gtasks serve`, and answers to the same keys.
 o.bind("SUPER + R", "Tasks", caelestia_ipc .. "drawers toggle tasks")
+
+-- Pomodoro. The bar entry's hover popout shows the clock; this drawer has the
+-- clock on one tab and the durations and switches on the other, and takes the
+-- keyboard.
+o.bind("SUPER + P", "Pomodoro", caelestia_ipc .. "drawers toggle pomodoro")
 
 -- Google Messages. SUPER+M used to toggle the msgpad scratchpad; the caelestia
 -- panel replaces that window, drives a paired Messages-web session through

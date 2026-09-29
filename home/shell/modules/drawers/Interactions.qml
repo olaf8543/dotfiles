@@ -23,6 +23,7 @@ CustomMouseArea {
     property bool osdShortcutActive
     property bool utilitiesShortcutActive
     property bool calendarShortcutActive
+    property bool pomodoroShortcutActive
 
     function withinPanelHeight(panel: Item, x: real, y: real): bool {
         const panelY = root.borderThickness + panel.y;
@@ -107,6 +108,9 @@ CustomMouseArea {
 
             if (!calendarShortcutActive)
                 screenState.calendar = false;
+
+            if (!pomodoroShortcutActive)
+                screenState.pomodoro = false;
 
             if (!utilitiesShortcutActive)
                 screenState.utilities = false;
@@ -243,10 +247,11 @@ CustomMouseArea {
 
         // Show launcher on hover, or show/hide on drag if hover is disabled
         if (Config.launcher.showOnHover) {
-            // The tasks board and the calendar rise from this same strip in
-            // this same slot, so while one is up the strip belongs to it. The
-            // messages column is dodged rather than waited out.
-            if (!screenState.launcher && !screenState.tasks && !screenState.calendar && inBottomPanel(panels.launcher, x, y))
+            // The tasks board, the calendar and the pomodoro rise from this
+            // same strip in this same slot, so while one is up the strip
+            // belongs to it. The messages column is dodged rather than waited
+            // out.
+            if (!screenState.launcher && !screenState.tasks && !screenState.calendar && !screenState.pomodoro && inBottomPanel(panels.launcher, x, y))
                 screenState.launcher = true;
         } else if (pressed && inBottomPanel(panels.launcher, dragStart.x, dragStart.y) && withinPanelWidth(panels.launcher, x, y)) {
             if (dragY < -Config.launcher.dragThreshold)
@@ -267,6 +272,17 @@ CustomMouseArea {
                     calendarShortcutActive = false;
             } else if (!overCalendar) {
                 screenState.calendar = false;
+            }
+        }
+
+        // The pomodoro drawer follows the calendar's rules exactly.
+        if (screenState.pomodoro) {
+            const overPomodoro = inBottomPanel(panels.pomodoro, x, y);
+            if (pomodoroShortcutActive) {
+                if (overPomodoro)
+                    pomodoroShortcutActive = false;
+            } else if (!overPomodoro) {
+                screenState.pomodoro = false;
             }
         }
 
@@ -356,6 +372,13 @@ CustomMouseArea {
             } else {
                 root.calendarShortcutActive = false;
             }
+        }
+
+        function onPomodoroChanged() {
+            if (root.screenState.pomodoro)
+                root.pomodoroShortcutActive = !root.inBottomPanel(root.panels.pomodoro, root.mouseX, root.mouseY);
+            else
+                root.pomodoroShortcutActive = false;
         }
 
         function onOsdChanged() {

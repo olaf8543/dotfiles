@@ -9,6 +9,7 @@ import qs.modules.launcher as Launcher
 import qs.modules.menu as Menu
 import qs.modules.notifications as Notifications
 import qs.modules.osd as Osd
+import qs.modules.pomodoro as PomodoroPanel
 import qs.modules.session as Session
 import qs.modules.sidebar as Sidebar
 import qs.modules.tasks as TasksPanel
@@ -41,6 +42,7 @@ Item {
     readonly property alias tasks: tasks
     readonly property alias messages: messages
     readonly property alias calendar: calendar
+    readonly property alias pomodoro: pomodoro
 
     // Width the messages column currently occupies. It is the one panel that
     // owns a whole border for its full height, so it is the one a centred
@@ -53,7 +55,7 @@ Item {
     // the popout's own content -- every panel declared ahead of the popout
     // layer below. Overlapping one of them is what leaves a popout sandwiched,
     // so these are the ones worth testing for it.
-    readonly property list<Item> panelsUnderPopouts: [osdWrapper, notifications, sessionWrapper, launcher, menu, dashboard, tasks, calendar, messages]
+    readonly property list<Item> panelsUnderPopouts: [osdWrapper, notifications, sessionWrapper, launcher, menu, dashboard, tasks, calendar, pomodoro, messages]
 
     // Whether the bar popout has landed on one of them. A popout is anchored
     // to the bar wherever the pointer is and cannot dodge, so it takes a
@@ -196,6 +198,16 @@ Item {
 
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.horizontalCenterOffset: root.centreDodge(calendar)
+        anchors.bottom: parent.bottom
+    }
+
+    PomodoroPanel.Wrapper {
+        id: pomodoro
+
+        screenState: root.screenState
+
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenterOffset: root.centreDodge(pomodoro)
         anchors.bottom: parent.bottom
     }
 

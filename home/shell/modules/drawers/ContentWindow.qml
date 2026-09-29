@@ -53,7 +53,13 @@ StyledWindow {
         if (focusGrab.active || panels.popouts.isDetached)
             return 0;
 
-        if (monitor?.lastIpcObject.specialWorkspace?.name || monitor?.activeWorkspace?.lastIpcObject.windows > 0)
+        // Without a monitor there is no way to tell whether this screen is
+        // empty, and the padding is an input frame around the whole window:
+        // claim nothing rather than swallow clicks meant for what is under it.
+        if (!monitor)
+            return 0;
+
+        if (monitor.lastIpcObject.specialWorkspace?.name || monitor.activeWorkspace?.lastIpcObject.windows > 0)
             return 0;
 
         const thresholds = [];
@@ -71,13 +77,14 @@ StyledWindow {
         screenState.tasks = false;
         screenState.messages = false;
         screenState.calendar = false;
+        screenState.pomodoro = false;
         panels.popouts.close();
     }
 
     name: "drawers"
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: (fsTransitionProg > 0 && contentItem.Config.general.showOverFullscreen) || (hasSpecialWorkspace && hasFullscreenOnNormalWs) ? WlrLayer.Overlay : WlrLayer.Top
-    WlrLayershell.keyboardFocus: screenState.launcher || screenState.menu || screenState.session || screenState.tasks || screenState.messages || screenState.calendar || screenState.osdEqualiser || dashboardHasKeyboard ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: screenState.launcher || screenState.menu || screenState.session || screenState.tasks || screenState.messages || screenState.calendar || screenState.pomodoro || screenState.osdEqualiser || dashboardHasKeyboard ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
     mask: hasFullscreen ? emptyRegion : regions
 
@@ -128,7 +135,7 @@ StyledWindow {
                 return true;
             if (s.menu)
                 return true;
-            if (s.tasks || s.messages || s.calendar)
+            if (s.tasks || s.messages || s.calendar || s.pomodoro)
                 return true;
             if (!conf.dashboard.showOnHover && s.dashboard && conf.dashboard.enabled)
                 return true;
@@ -154,6 +161,7 @@ StyledWindow {
             root.screenState.tasks = false;
             root.screenState.messages = false;
             root.screenState.calendar = false;
+            root.screenState.pomodoro = false;
             // OSD before the face, so the exit keeps the face it had.
             root.screenState.osd = false;
             root.screenState.osdEqualiser = false;
@@ -262,6 +270,13 @@ StyledWindow {
         }
 
         PanelBg {
+            id: pomodoroBg
+
+            panel: panels.pomodoro
+            deformAmount: 0.1
+        }
+
+        PanelBg {
             id: sessionBg
 
             panel: panels.sessionWrapper
@@ -360,6 +375,9 @@ StyledWindow {
             }
             calendar.transform: Matrix4x4 {
                 matrix: calendarBg.deformMatrix
+            }
+            pomodoro.transform: Matrix4x4 {
+                matrix: pomodoroBg.deformMatrix
             }
             session.transform: Matrix4x4 {
                 matrix: sessionBg.deformMatrix

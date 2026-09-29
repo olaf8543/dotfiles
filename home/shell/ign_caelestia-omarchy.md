@@ -1016,4 +1016,36 @@ client any more.
   notification is normal. If it waits for you, it is critical and carries an
   `omarchy-exec-argv` hint, so clicking it runs `ipc call pomodoro start`.
 - IPC: `qs -p ~/shell ipc call pomodoro toggle | start | pause | reset | skip |
-  addMinutes <n> | status`. No keybind yet.
+  addMinutes <n> | status`. SUPER+P opens the drawer (below).
+
+### Pomodoro drawer on SUPER+P (2026-09-29)
+
+- The hover popout is the clock and its four buttons, nothing else. The
+  durations and switches moved to a drawer, `modules/pomodoro/`, that rises
+  from the bottom edge in the calendar's slot and has two tabs: Timer and
+  Settings. `drawers toggle pomodoro` opens it, and SUPER+P runs that.
+- The popout and the drawer's Timer tab are the same component,
+  `modules/pomodoro/TimerView.qml`. The popout file is a ten-line wrapper
+  around it. The tab strip is the dashboard's own `Tabs.qml`, imported rather
+  than copied.
+- Keys. Tab switches tabs, escape closes. On Timer: h/l pick a button (it gets
+  a ring), enter presses it, space starts or pauses, 0 resets, +/- move the end
+  by a minute. On Settings: j/k pick a row, h/l step a number or flip a switch,
+  0 puts the row back to its default, enter types a number (enter saves, escape
+  abandons). The defaults live in `PomodoroTimer.defaults`, which the file
+  loader now reads from too.
+- Closing rules are the calendar's. Opened by key with the pointer elsewhere,
+  it stays until the pointer has been on it. After that, leaving closes it
+  (`pomodoroShortcutActive` in `drawers/Interactions.qml`). A change of focused
+  window closes it, and so does the launcher, the tasks board or the calendar
+  opening, since they share the bottom edge.
+- The drawer takes each tab's height and animates between them, like the
+  dashboard does. A shared height left the clock floating in a page sized for
+  the settings list.
+- `~/.config/hypr/bindings.lua`: SUPER+P unbound from pseudotile and bound to
+  the drawer. Pseudotile moved to SUPER+SHIFT+P, which drops omarchy's Google
+  Photos webapp binding.
+- Untested: the close-on-leave rule with a real pointer. In the sandbox,
+  `movecursor` warps never reach a drawer holding a focus grab. The calendar
+  fails the same warp test, so the test says nothing either way. Focus change,
+  keys, tabs and the drawer handoffs were tested in the sandbox.
