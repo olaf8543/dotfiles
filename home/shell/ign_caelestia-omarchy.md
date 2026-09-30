@@ -936,6 +936,13 @@ absolute paths alone do not cover what omarchy hardcodes.
   the drop-in swaps the whole ExecStart. The budget logic is ported verbatim:
   ask logind for `InhibitDelayMaxUSec`, keep four fifths of it, poll until
   secure, and send a critical notification if the deadline passes unsecured.
+- Since 2026-09-30 the sleep-lock skips the lock for a plain hibernate. It reads
+  logind's `ScheduledShutdown`, which names the pending operation while the
+  delay inhibitor holds, and only exits early on `hibernate` with a nonzero
+  deadline. Resume from hibernate already asks for the LUKS passphrase, so the
+  lock only made you type it twice. Suspend, suspend-then-hibernate and
+  hybrid-sleep still lock. The hibernates in practice come from caelestia's
+  `BatteryMonitor` at `criticalLevel`.
 
 ### Why `isSecure()`
 
