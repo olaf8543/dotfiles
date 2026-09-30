@@ -4,7 +4,7 @@ if status is-interactive
     # Aliases
     source ~/.config/fish/functions/fzf_helper.fish
     source ~/.config/fish/functions/conditional_fetch.fish
-    source ~/.config/fish/functions/yazi.fish
+    alias e spf # spf.fish cds on Q, not on q
     source ~/.config/fish/functions/zoxide.fish
     source ~/.config/fish/functions/gcrun.fish
 
@@ -13,8 +13,8 @@ if status is-interactive
     alias fetch fastfetch
     alias sF "__fzf_helper f \"bat --color=always --line-range :500 {}\" \"nvim\" ~"
     alias sf "__fzf_helper f \"bat --color=always --line-range :500 {}\" \"nvim\" ."
-    alias sE "__fzf_helper d \"tree -C\" \"yazi\" ~"
-    alias se "__fzf_helper d \"tree -C\" \"yazi\" ."
+    alias sE "__fzf_helper d \"tree -C\" \"spf\" ~"
+    alias se "__fzf_helper d \"tree -C\" \"spf\" ."
     alias pf "__fzf_helper f \"bat --color=always --line-range :500 {}\" \"bat\" ."
     # alias cd z
     alias cds zi
@@ -26,6 +26,9 @@ if status is-interactive
     alias lt "eza --tree --level=2 --icons --git"
     alias lta "lt --long -a"
     alias lg lazygit # lazy ahh mf
+    alias ghd gh-dash # lazy ahh mf
+    alias cc claude # lazy ahh mf
+    alias ccy "claude --dangerously-skip-permissions" # lazy ahh mf
 
     # Abbreviations
 

@@ -14,16 +14,19 @@ gradient_color = ["{{ accent }}", "{{ magenta }}"]
 
 file_panel_fg = "{{ foreground }}"
 file_panel_bg = "{{ background }}"
-file_panel_border = "{{ muted }}"
+file_panel_border = "{{ mix muted background 50% }}"
 file_panel_border_active = "{{ accent }}"
 file_panel_top_directory_icon = "{{ green }}"
+# Blue like eza. Without it the generic folder icon renders in the terminal
+# foreground. Special folders (.git, .config, ...) keep spf's own colors.
+directory_icon_color = "{{ blue }}"
 file_panel_top_path = "{{ blue }}"
 file_panel_item_selected_fg = "{{ accent }}"
 file_panel_item_selected_bg = "{{ selection }}"
 
 footer_fg = "{{ foreground }}"
 footer_bg = "{{ background }}"
-footer_border = "{{ muted }}"
+footer_border = "{{ mix muted background 50% }}"
 footer_border_active = "{{ accent }}"
 
 sidebar_fg = "{{ foreground }}"

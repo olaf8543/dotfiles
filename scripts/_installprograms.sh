@@ -3,7 +3,7 @@
 # installs a bunch of my most commonly used programs
 # Assumes you're on omarchy
 
-sudo pacman -Syu fish ripgrep flatpak kanata pacman-contrib strawberry yazi rust-analyzer kid3 qt6ct kvantum bluez-utils kdenlive kdeconnect zathura zathura-pdf-mupdf
+sudo pacman -Syu fish ripgrep flatpak kanata pacman-contrib strawberry yazi superfile rust-analyzer kid3 qt6ct kvantum bluez-utils kdenlive kdeconnect zathura zathura-pdf-mupdf
 
 yay -S ticktick clipse
 

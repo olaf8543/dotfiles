@@ -7,8 +7,8 @@ o.window("xdg-desktop-portal-gtk", {
     size = { "(monitor_w*0.6)", "(monitor_h*0.7)" },
 })
 
-o.window("org.omarchy.yazi", {
-    name = "float-yazi",
+o.window("org.omarchy.spf", {
+    name = "float-spf",
     float = true,
     size = { "(monitor_w*0.6)", "(monitor_h*0.7)" },
 })
