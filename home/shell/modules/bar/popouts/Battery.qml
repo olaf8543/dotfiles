@@ -10,7 +10,8 @@ Column {
     id: root
 
     spacing: Tokens.spacing.medium
-    width: Tokens.sizes.bar.batteryWidth
+    // Grow past the token width when a status line is longer, e.g. "Time until charged: Fully charged!"
+    width: Math.max(Tokens.sizes.bar.batteryWidth, implicitWidth)
 
     StyledText {
         text: UPower.displayDevice.isLaptopBattery ? qsTr("Remaining: %1%").arg(Math.round(UPower.displayDevice.percentage * 100)) : qsTr("No battery detected")
