@@ -234,7 +234,7 @@ Singleton {
     // out, and clicking it starts that session.
     function announce(ended: string, next: string, autoStart: bool): void {
         if (sound)
-            Quickshell.execDetached(["pw-play", "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"]);
+            Quickshell.execDetached(["pw-play", Quickshell.shellPath("assets/pomodoro-chime.ogg")]);
         if (!notify)
             return;
 
