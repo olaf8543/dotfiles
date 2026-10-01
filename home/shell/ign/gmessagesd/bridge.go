@@ -24,6 +24,12 @@ const defaultConversationCount = 50
 // not say.
 const defaultMessageCount = 50
 
+// pageFetcher is the slice of libgm that reading a thread's history needs, so
+// paging can be tested without a phone.
+type pageFetcher interface {
+	FetchMessages(ctx context.Context, conversationID string, count int64, cursor *gmproto.Cursor) (*gmproto.ListMessagesResponse, error)
+}
+
 // Bridge owns the libgm client and the cached view of the account that the
 // front end reads. Every exported method is safe to call from any goroutine.
 type Bridge struct {
@@ -62,11 +68,21 @@ type Bridge struct {
 	sims map[string]*gmproto.SIMCard
 	// conversations is the thread list, keyed by conversation id.
 	conversations map[string]*gmproto.Conversation
-	// attachments maps a media id to what is needed to download it, for every
-	// attachment seen this session. One small entry per attachment read, kept
-	// because the panel asks for a file long after the thread it is in was
-	// fetched.
-	attachments map[string]*gmproto.MediaContent
+
+	// downloads and pages are libgm's client, as far as fetching attachments
+	// and pages of history go.
+	downloads mediaDownloader
+	pages     pageFetcher
+	// downloading holds one channel per attachment being downloaded, closed
+	// when it ends. Every thread read starts its images downloading, and two
+	// reads close together would otherwise fetch the same file twice.
+	downloading map[attachmentKey]chan struct{}
+	// failedDownloads is every attachment whose last download failed, until
+	// the daemon restarts.
+	failedDownloads map[attachmentKey]struct{}
+	// fullSizeAsked is every thumbnail whose full image has been asked for
+	// this run. Asking again would only make the phone upload it again.
+	fullSizeAsked map[attachmentKey]struct{}
 }
 
 func NewBridge(auth *libgm.AuthData, log zerolog.Logger, hub *Hub, store *Store) *Bridge {
@@ -79,14 +95,19 @@ func NewBridge(auth *libgm.AuthData, log zerolog.Logger, hub *Hub, store *Store)
 		media:         newMediaStore(log),
 		sims:          make(map[string]*gmproto.SIMCard),
 		conversations: make(map[string]*gmproto.Conversation),
-		attachments:   make(map[string]*gmproto.MediaContent),
 		statusHolder:  newStatusHolder(accountGoogle, hub),
+
+		downloading:     make(map[attachmentKey]chan struct{}),
+		failedDownloads: make(map[attachmentKey]struct{}),
+		fullSizeAsked:   make(map[attachmentKey]struct{}),
 	}
 	// A saved session is a pairing that has already happened; only Google
 	// saying otherwise unpairs it.
 	bridge.setPaired(true)
 	bridge.client = libgm.NewClient(auth, nil, log.With().Str("component", "libgm").Logger())
 	bridge.client.SetEventHandler(bridge.handleEvent)
+	bridge.downloads = bridge.client
+	bridge.pages = bridge.client
 	return bridge
 }
 
@@ -247,16 +268,45 @@ func (b *Bridge) cachedConversations(count int) []Conversation {
 	return converted
 }
 
-// Messages returns a thread's most recent messages, oldest first, which is
-// reading order for a chat view.
-func (b *Bridge) Messages(ctx context.Context, conversationID string, count int) ([]Message, error) {
-	messages, err := retryingAfterHeal(b, "a thread read was rejected", func() ([]Message, error) {
-		return b.messages(ctx, conversationID, count)
-	})
-	if err == nil {
-		return messages, nil
+// maxGapFills bounds how many times one read of older history asks Google to
+// fill a gap before answering with what it has. Each fill moves the walk on,
+// so this only guards against Google answering in a way that does not.
+const maxGapFills = 5
+
+// Messages answers a thread read: the newest page from Google, the newest page
+// from the store alone when `cached` is set, or the page older than `before`.
+// Pages are in reading order, oldest first.
+func (b *Bridge) Messages(ctx context.Context, conversationID string, count int, before *Cursor, cached bool) (MessagePage, error) {
+	if count <= 0 {
+		count = defaultMessageCount
 	}
-	return b.storedMessages(conversationID, count, err)
+	switch {
+	case before != nil:
+		return b.messagesBefore(ctx, conversationID, *before, count)
+	case cached:
+		return b.cachedMessages(ctx, conversationID, count)
+	default:
+		messages, err := retryingAfterHeal(b, "a thread read was rejected", func() ([]Message, error) {
+			return b.messages(ctx, conversationID, count)
+		})
+		if err != nil {
+			messages, err = b.storedMessages(conversationID, count, err)
+		}
+		return MessagePage{Messages: messages, More: len(messages) > 0}, err
+	}
+}
+
+// cachedMessages is the newest page the store holds, gaps and all. It is a
+// first paint while Google is asked, and the panel replaces it with Google's
+// answer, so it does not have to be a run the store can vouch for.
+func (b *Bridge) cachedMessages(ctx context.Context, conversationID string, count int) (MessagePage, error) {
+	stored, err := b.store.Messages(accountGoogle, conversationID, count)
+	if err != nil {
+		return MessagePage{}, err
+	}
+	b.withAttachmentFiles(stored)
+	b.downloadInBackground(ctx, stored)
+	return MessagePage{Messages: stored, More: len(stored) > 0}, nil
 }
 
 // storedMessages is a thread as the daemon last saw it, for a read Google
@@ -272,27 +322,140 @@ func (b *Bridge) storedMessages(conversationID string, count int, wireErr error)
 		return nil, wireErr
 	}
 	b.log.Warn().Err(wireErr).Int("messages", len(stored)).Msg("Answering a thread from the store")
+	b.withAttachmentFiles(stored)
 	return stored, nil
 }
 
 func (b *Bridge) messages(ctx context.Context, conversationID string, count int) ([]Message, error) {
-	if count <= 0 {
-		count = defaultMessageCount
-	}
-	resp, err := b.client.FetchMessages(ctx, conversationID, int64(count), nil)
+	resp, err := b.pages.FetchMessages(ctx, conversationID, int64(count), nil)
 	if err != nil {
 		return nil, err
 	}
-	fetched := resp.GetMessages()
-	b.rememberAttachments(fetched)
-	converted := make([]Message, len(fetched))
-	for i, msg := range fetched {
-		// Google returns newest first; reverse into reading order.
-		converted[len(fetched)-1-i] = b.describeMessage(msg)
+	return b.storePage(ctx, conversationID, "", resp.GetMessages()), nil
+}
+
+// messagesBefore is the page older than an anchor, walked out of the store
+// for as long as the store can vouch for each step, with Google asked to fill
+// each gap the walk reaches on the way. See ADR-0001.
+//
+// Google failing part way is answered with what the walk had, `More` set and
+// the failure in `Problem`, so the panel can show the error and be scrolled up
+// again to retry.
+func (b *Bridge) messagesBefore(ctx context.Context, conversationID string, anchor Cursor, count int) (MessagePage, error) {
+	var newestFirst []Message
+	from := anchor
+	for fills := 0; ; fills++ {
+		walk, err := b.store.MessagesBefore(accountGoogle, conversationID, from, count-len(newestFirst))
+		if err != nil {
+			return MessagePage{}, err
+		}
+		newestFirst = append(newestFirst, walk.Messages...)
+		switch {
+		case walk.Stop == walkFull:
+			return b.historyPage(ctx, newestFirst, true, nil), nil
+		case walk.Stop == walkStart:
+			return b.historyPage(ctx, newestFirst, false, nil), nil
+		case fills == maxGapFills:
+			return b.historyPage(ctx, newestFirst, true, fmt.Errorf("gave up after %d reads from Google", fills)), nil
+		}
+		if err = b.fillGap(ctx, conversationID, walk.GapBelow, count); err != nil {
+			b.log.Warn().Err(err).Str("conversation", conversationID).Str("below", walk.GapBelow.ID).
+				Msg("Could not read older history from Google")
+			return b.historyPage(ctx, newestFirst, true, err), nil
+		}
+		from = walk.GapBelow
 	}
-	b.fetchImagesInBackground(ctx, fetched)
-	b.rememberMessages(converted)
-	return converted, nil
+}
+
+// historyPage turns a walk's messages into an answer.
+func (b *Bridge) historyPage(ctx context.Context, newestFirst []Message, more bool, problem error) MessagePage {
+	messages := intoReadingOrder(newestFirst)
+	b.withAttachmentFiles(messages)
+	b.downloadInBackground(ctx, messages)
+	page := MessagePage{Messages: messages, More: more}
+	if problem != nil {
+		page.Problem = problem.Error()
+	}
+	return page
+}
+
+// fillGap asks Google for the page below a message the store cannot vouch
+// for the predecessor of, and stores it as a run. An empty answer is the start
+// of the thread.
+func (b *Bridge) fillGap(ctx context.Context, conversationID string, below Cursor, count int) error {
+	cursor := &gmproto.Cursor{LastItemID: below.ID, LastItemTimestamp: below.Timestamp}
+	resp, err := retryingAfterHeal(b, "a history read was rejected", func() (*gmproto.ListMessagesResponse, error) {
+		return b.pages.FetchMessages(ctx, conversationID, int64(count), cursor)
+	})
+	if err != nil {
+		return err
+	}
+	raw := resp.GetMessages()
+	older := olderThan(raw, below.Timestamp)
+	// Every message Google sent was at or after the cursor, which says nothing
+	// about what is below it. Marking the anchor as the start would hide the
+	// rest of the thread for good.
+	if len(raw) > 0 && len(older) == 0 {
+		return fmt.Errorf("Google answered the page below %q with nothing older", below.ID)
+	}
+	b.log.Debug().Str("conversation", conversationID).Str("below", below.ID).Int("messages", len(older)).
+		Msg("Filled a gap in a thread's history from Google")
+	b.storePage(ctx, conversationID, below.ID, older)
+	return nil
+}
+
+// olderThan drops what Google sends at or after a cursor's time, which it
+// does: the cursor is a place to start, not a strict bound. Upstream's backfill
+// does the same. `cursorMillis` is milliseconds; proto timestamps are
+// microseconds.
+func olderThan(newestFirst []*gmproto.Message, cursorMillis int64) []*gmproto.Message {
+	var older []*gmproto.Message
+	for _, msg := range newestFirst {
+		if microsToMillis(msg.GetTimestamp()) < cursorMillis {
+			older = append(older, msg)
+		}
+	}
+	return older
+}
+
+// storePage stores one page from Google as a run, below `anchorID` or as the
+// newest page when it is "", and returns it in reading order with its files.
+// Google sends newest first.
+//
+// In this order: the attachments' keys first, so describing finds them; the
+// messages before any download starts, so a download that lands fast is not
+// overwritten by the message it belongs to.
+func (b *Bridge) storePage(ctx context.Context, conversationID, anchorID string, newestFirst []*gmproto.Message) []Message {
+	b.rememberAttachments(newestFirst)
+	converted := make([]Message, 0, len(newestFirst))
+	for i := len(newestFirst) - 1; i >= 0; i-- {
+		msg := newestFirst[i]
+		if isDeletion(msg) {
+			b.forgetDeleted(msg.GetMessageID())
+			continue
+		}
+		converted = append(converted, b.convertMessage(msg))
+	}
+	b.withAttachmentFiles(converted)
+	if err := b.store.PutPage(accountGoogle, conversationID, anchorID, converted); err != nil {
+		b.log.Err(err).Msg("Could not store a page of messages")
+	}
+	b.downloadInBackground(ctx, converted)
+	return converted
+}
+
+// isDeletion is Google re-sending a message that was deleted on the phone,
+// rather than a message. See deletedStatus.
+func isDeletion(msg *gmproto.Message) bool {
+	return msg.GetMessageStatus().GetStatus().String() == deletedStatus
+}
+
+// forgetDeleted drops a message deleted on the phone. The store mirrors
+// Google, so there is no archive of it.
+func (b *Bridge) forgetDeleted(messageID string) {
+	if err := b.store.DeleteMessage(accountGoogle, messageID); err != nil {
+		b.log.Err(err).Str("message", messageID).Msg("Could not drop a message deleted on the phone")
+	}
 }
 
 // Send posts a message to a thread, with a file attached when attachmentPath
@@ -488,23 +651,35 @@ func (b *Bridge) conversation(ctx context.Context, conversationID string) (*gmpr
 func (b *Bridge) describe(conv *gmproto.Conversation) Conversation {
 	converted := convertConversation(conv)
 	converted.AvatarPath = b.AvatarPath(conv)
+	converted.AvatarPeople = b.AvatarPeople(conv)
 	return converted
 }
 
-// describeMessage is the wire form of a message, including the cached
-// attachment paths that the pure converter cannot know about.
-func (b *Bridge) describeMessage(msg *gmproto.Message) Message {
-	converted := convertMessage(msg, b.isOutgoing(msg), b.selfParticipants())
-	for i := range converted.Media {
-		converted.Media[i].Path = b.media.Path(converted.Media[i].ID)
-	}
-	return converted
+// convertMessage is the wire form of a message without its attachments'
+// files, which withAttachmentFiles fills in from the store.
+func (b *Bridge) convertMessage(msg *gmproto.Message) Message {
+	return convertMessage(msg, b.isOutgoing(msg), b.selfParticipants())
 }
 
+// publishMessage handles a pushed message, from any thread: stored, sent to
+// the panel, and its images downloaded. Same order as a thread read, for the
+// same reasons.
+//
+// A deletion on the phone arrives the same way. It is dropped from the store
+// and still sent on, so the panel can take the bubble down.
 func (b *Bridge) publishMessage(msg *gmproto.Message) {
-	converted := b.describeMessage(msg)
-	b.rememberMessages([]Message{converted})
-	b.hub.Publish(Event{Event: "message", Message: &converted})
+	if isDeletion(msg) {
+		b.forgetDeleted(msg.GetMessageID())
+		converted := b.convertMessage(msg)
+		b.hub.Publish(Event{Event: "message", Message: &converted})
+		return
+	}
+	b.rememberAttachments([]*gmproto.Message{msg})
+	converted := []Message{b.convertMessage(msg)}
+	b.withAttachmentFiles(converted)
+	b.rememberMessages(converted)
+	b.hub.Publish(Event{Event: "message", Message: &converted[0]})
+	b.downloadInBackground(context.Background(), converted)
 }
 
 // publishTyping tells the panel that somebody in a thread is typing.
@@ -652,9 +827,7 @@ func (b *Bridge) handleEvent(rawEvt any) {
 		b.publishConversation(evt)
 		b.fetchAvatarsInBackground(context.Background(), []*gmproto.Conversation{evt})
 	case *libgm.WrappedMessage:
-		b.rememberAttachments([]*gmproto.Message{evt.Message})
 		b.publishMessage(evt.Message)
-		b.fetchImagesInBackground(context.Background(), []*gmproto.Message{evt.Message})
 	case *gmproto.TypingData:
 		b.publishTyping(evt)
 	case *gmproto.Settings:

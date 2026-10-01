@@ -40,12 +40,29 @@ type Request struct {
 	Remove bool `json:"remove,omitempty"`
 	// Path is a file to send with a message. Example: "/home/oh/cat.jpg".
 	Path string `json:"path,omitempty"`
-	// Media is the attachment a media command downloads, by Google's media id.
-	Media string `json:"media,omitempty"`
+	// Index is which attachment of Message a media command downloads, from 0.
+	// Attachments are named by place rather than by media id, because Google
+	// sends some with no media id yet.
+	Index int `json:"index,omitempty"`
 	// Reply is the message a send command is a reply to, by its id, or "" for
 	// a message that replies to nothing. RCS only: an SMS thread has no reply
 	// of its own and Google drops the field.
 	Reply string `json:"reply,omitempty"`
+	// Before turns a messages command into a read of the page older than
+	// this message, from the store where it can vouch for the history and
+	// from Google where it cannot. Nil is the newest page.
+	Before *Cursor `json:"before,omitempty"`
+	// Cached answers a newest-page messages command from the store alone,
+	// without asking Google, so a thread can be drawn the moment it opens.
+	Cached bool `json:"cached,omitempty"`
+}
+
+// Cursor names a message by what it sorts by, so a read can start from a
+// message the store does not hold.
+type Cursor struct {
+	ID string `json:"id"`
+	// Timestamp is milliseconds since the epoch, like every other.
+	Timestamp int64 `json:"timestamp"`
 }
 
 // Response answers exactly one Request, echoing its id.
@@ -61,6 +78,12 @@ type Response struct {
 	Accounts []Account `json:"accounts,omitempty"`
 	// Path is where a media command put the file it downloaded.
 	Path string `json:"path,omitempty"`
+	// Media is the attachment a media command was about, in its new state.
+	Media *Media `json:"media,omitempty"`
+	// More answers a messages command: false once the page reaches the start
+	// of the thread, true while there may be older messages. Absent from
+	// every other answer.
+	More *bool `json:"more,omitempty"`
 }
 
 // Account is one network the daemon carries, which is one tab in the panel.
@@ -76,9 +99,16 @@ type Account struct {
 
 // Event is an unsolicited push.
 //
-// Kinds: "status", "conversation", "message", "typing", and "reload" -- which
-// asks the panel to re-read an account's thread list, for a change too large
-// to push thread by thread.
+// Kinds: "status", "conversation", "message", "typing", "media", and
+// "reload" -- which asks the panel to re-read an account's thread list, for a
+// change too large to push thread by thread.
+//
+// "media" is one attachment changing state, a download landing or failing,
+// and carries ConversationID, MessageID, Index and Attachment rather than the
+// whole message. It is small on purpose: a thread read starts a burst of
+// downloads, and the hub drops what does not fit its buffer. One that is
+// dropped costs nothing lasting, since the next read of the thread describes
+// the attachment from the store.
 type Event struct {
 	Event string `json:"event"`
 	// Account is the network the event is about, for the kinds that do not
@@ -88,6 +118,12 @@ type Event struct {
 	Conversation *Conversation `json:"conversation,omitempty"`
 	Message      *Message      `json:"message,omitempty"`
 	Typing       *Typing       `json:"typing,omitempty"`
+	// ConversationID, MessageID and Index name the attachment a "media" event
+	// is about. Index is a pointer so that the first attachment still says 0.
+	ConversationID string `json:"conversationId,omitempty"`
+	MessageID      string `json:"messageId,omitempty"`
+	Index          *int   `json:"index,omitempty"`
+	Attachment     *Media `json:"media,omitempty"`
 }
 
 // Typing is one person starting or stopping typing in a thread.
@@ -144,6 +180,20 @@ type Conversation struct {
 	// AvatarColour is the colour Google gives the thread's monogram, which is
 	// what the panel draws when there is no photo. Example: "#1a73e8".
 	AvatarColour string `json:"avatarColour,omitempty"`
+	// AvatarPeople is who a group with no picture of its own is drawn as: the
+	// first few people in it, which the panel piles into one circle. Empty for
+	// a thread that has one picture to draw, whether or not it has arrived.
+	AvatarPeople []AvatarPerson `json:"avatarPeople,omitempty"`
+}
+
+// AvatarPerson is one face in a group's pile of them.
+type AvatarPerson struct {
+	// Name is what the thread calls them, which the panel draws a monogram
+	// from when there is no photo. Example: "Ada Lovelace".
+	Name string `json:"name"`
+	// AvatarPath is their cached contact photo, "" for someone who has none.
+	// Photos arrive after the list does, as an updated conversation event.
+	AvatarPath string `json:"avatarPath,omitempty"`
 }
 
 // Message is one bubble in the thread view.
@@ -170,15 +220,31 @@ type Message struct {
 
 // Media is one attachment on a message.
 //
-// Path is empty until the file is in the cache: an image is downloaded as its
+// Path is empty until a file is in the cache: an image is downloaded as its
 // thread is read, because the panel draws it inline, and anything else waits
 // for a media command, because the panel only needs the file to open it.
 type Media struct {
-	// ID is Google's media id, which a media command asks for.
+	// ID is Google's media id, "" for an attachment Google has sent only a
+	// thumbnail of, or nothing of yet.
 	ID string `json:"id"`
-	// Path is the cached file.
+	// State is what the panel can do with it. One of:
+	//   "ready"          Path is the full file.
+	//   "thumbnail"      Path is Google's thumbnail; the full file is coming.
+	//   "pending"        never downloaded, and can be.
+	//   "waiting"        Google has not sent the attachment yet.
+	//   "notDownloaded"  downloaded once, and the file has since been
+	//                    deleted from the cache. Only fetched when asked.
+	//   "failed"         the last download failed.
+	// See attachmentState in media.go.
+	State string `json:"state,omitempty"`
+	// Path is the file to draw: the full image, its thumbnail in state
+	// "thumbnail", or the JPEG made from a HEIC one.
 	// Example: "/home/oh/.cache/gmessagesd/media/3f2a1b0c9d8e7f60.jpg".
 	Path string `json:"path,omitempty"`
+	// Original is the file as Google sent it, set only when Path is a
+	// conversion of it: the HEIC behind a JPEG. Opening the attachment opens
+	// this one.
+	Original string `json:"original,omitempty"`
 	// Name is the file name Google reports. Example: "IMG_20260904.jpg".
 	Name string `json:"name,omitempty"`
 	// Kind is how the panel draws it: "image", "video", "audio" or "file".

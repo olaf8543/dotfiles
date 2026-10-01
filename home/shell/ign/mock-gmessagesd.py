@@ -13,8 +13,8 @@ The canned data deliberately covers the awkward cases: a thread named after a
 phone number, a group, a read-only thread, an unread thread, a very long
 message, a snippet with newlines in it, a photo that is already downloaded, a
 photo that is not, a video, a file, reactions including one of this account's
-own, a failed send, a thread whose messages fail to load, and photos that
-arrive after the list does.
+own, a failed send, a thread whose messages fail to load, a group drawn as a
+pile of the people in it, and photos that arrive after the list does.
 
 Set MOCK_INCOMING_SECONDS to be texted unprompted on that interval, which is
 how the unread mark and the desktop notification are exercised: neither can be
@@ -60,10 +60,18 @@ AVATAR_DIR = os.path.join(tempfile.gettempdir(), "mock-gmessagesd-avatars")
 MEDIA_DIR = os.path.join(tempfile.gettempdir(), "mock-gmessagesd-media")
 
 # Threads the panel lists. `avatar` is a colour to draw a fake photo in, or
-# None for a thread that has no photo and gets a monogram.
+# None for a thread that has no photo and gets a monogram. `people` is who a
+# group with no picture of its own is drawn as, as (name, photo colour or
+# None): the panel piles their photos into one circle.
 THREADS = [
     {"name": "Alex Peternelj", "snippet": "Yes that's true and people will buy it because they're so obsessed by the idea", "unread": True, "avatar": "#4a6fa5"},
-    {"name": "+14127063247, +14127237135, Andy, Dad, Drew Lafferty, Mady, Mom, Ross", "snippet": "\N{THUMBS UP SIGN} to “Is everyone OK with me moving draft to 8pm”", "group": True, "avatar": "#8a5a44"},
+    {"name": "+14127063247, +14127237135, Andy, Dad, Drew Lafferty, Mady, Mom, Ross", "snippet": "\N{THUMBS UP SIGN} to “Is everyone OK with me moving draft to 8pm”", "group": True, "avatar": None,
+     "people": [("Drew Lafferty", "#8a5a44"), ("Mady", "#3f7d5a"), ("Andy", None)]},
+    # A group Google does have a picture for, which is drawn instead of a pile.
+    {"name": "Draft night", "snippet": "Anyone need a ride", "group": True, "avatar": "#6a5acd"},
+    # Two faces rather than three, which is the other pile the panel lays out.
+    {"name": "Mom, Dad", "snippet": "Call when you land", "group": True, "avatar": None,
+     "people": [("Mom", "#a45a7d"), ("Dad", "#4a7d8a")]},
     {"name": "Izzy Granger", "snippet": "Yes agree", "avatar": None},
     # A snippet Google sent as several parts, which the panel has to keep to
     # one line or it paints over the row below it.
@@ -73,8 +81,19 @@ THREADS = [
     {"name": "Doug Bae", "snippet": "Sounds good to me, see you there", "avatar": None, "colour": "#b3261e"},
     {"name": "Art Pugachev", "snippet": "\N{SLIGHTLY SMILING FACE} to “Tyty ty”", "avatar": "#5d4a8a"},
     {"name": "Jamie Pearson", "snippet": "Loved an image", "avatar": None},
+    # A thread with a long history, which the panel pages back through. The
+    # mock's store is missing a run in the middle of it, the way the real
+    # daemon's is after it was down, so paging back across it has to go to
+    # Google. See `history_page` below.
+    {"name": "Long History", "snippet": "history message 299", "avatar": None, "history": 300},
+    # Keep last: `handle` fails the last thread's read.
     {"name": "Broken Thread", "snippet": "this one fails to load", "avatar": None},
 ]
+
+# The run of a history thread the mock's store is missing, as indices into its
+# messages: a fifth of the thread, two fifths of the way up.
+def missing_run(length):
+    return range(length * 2 // 5, length * 3 // 5)
 
 # What Google answers a request carrying rotated-out cookies with, verbatim.
 #
@@ -102,9 +121,11 @@ LONG_TEXT = (
     "sentence was not enough to reach the wrap."
 )
 
-# One canned thread, oldest first. `media` entries without a `path` are the
-# ones the panel has to ask for with the media command, the way the real daemon
-# leaves anything that is not a small image.
+# One canned thread, oldest first. An attachment's `state` is what the real
+# daemon would say about it (see Media.State in gmessagesd/wire.go): "ready"
+# unless the entry says otherwise, and "pending" for the ones the panel has to
+# ask for with the media command, the way the real daemon leaves anything that
+# is not a small image. There is one attachment in every state.
 SCRIPT = [
     {"text": "hey, are we still on for tomorrow?"},
     # `answers` is how many messages back this one replies to, so a thread has
@@ -138,6 +159,45 @@ SCRIPT = [
         "text": "",
         "media": [{"kind": "file", "name": "lease-2026.pdf", "mime": "application/pdf", "size": 240_000}],
         "pending": True,
+    },
+    # Google sent a thumbnail only. The full image lands a few seconds after
+    # the thread is read, as a media event, the way the real daemon announces
+    # the download that follows Google's update.
+    {
+        "text": "thumbnail first",
+        "media": [{"kind": "image", "name": "IMG_0045.jpg", "mime": "image/jpeg", "size": 900_000,
+                   "width": 1200, "height": 1600, "photo": "#5a4a8a", "state": "thumbnail"}],
+    },
+    # Google has sent nothing to fetch it with yet.
+    {
+        "text": "",
+        "media": [{"kind": "image", "name": "IMG_0046.jpg", "mime": "image/jpeg", "size": 700_000,
+                   "width": 1536, "height": 2048, "state": "waiting"}],
+    },
+    # Downloaded once, then cleared out of the cache. A click fetches it again.
+    {
+        "text": "from last week",
+        "media": [{"kind": "image", "name": "IMG_0047.jpg", "mime": "image/jpeg", "size": 400_000,
+                   "width": 1000, "height": 750, "photo": "#7a6a3a", "state": "notDownloaded"}],
+    },
+    # The last download failed. Asking again works.
+    {
+        "text": "",
+        "media": [{"kind": "image", "name": "IMG_0048.jpg", "mime": "image/jpeg", "size": 300_000,
+                   "width": 800, "height": 600, "photo": "#3a6a7a", "state": "failed"}],
+    },
+    # An iPhone photo: drawn from the JPEG made beside it, opened as the HEIC.
+    {
+        "text": "from the iphone",
+        "media": [{"kind": "image", "name": "IMG_0049.HEIC", "mime": "image/heic", "size": 1_200_000,
+                   "width": 1200, "height": 900, "photo": "#8a3a5a", "heic": True}],
+    },
+    # A file on disk that Qt cannot decode, which a HEIC whose conversion
+    # failed is. The bubble falls back to naming it.
+    {
+        "text": "",
+        "media": [{"kind": "image", "name": "IMG_0050.jpg", "mime": "image/jpeg", "size": 200_000,
+                   "width": 800, "height": 600, "corrupt": True}],
     },
     {"text": "nice photo", "outgoing": True, "status": "OUTGOING_DELIVERED",
      "reactions": [{"emoji": "\N{HEAVY BLACK HEART}️", "count": 1, "mine": False}]},
@@ -179,20 +239,64 @@ def media_file(media_id, spec):
     """The file a media id downloads to, drawn on demand.
 
     A photo becomes an image of the size Google reported; anything else becomes
-    a small text file, which is enough for the panel to hand to xdg-open.
+    a small text file, which is enough for the panel to hand to xdg-open. A
+    HEIC photo is drawn as the JPEG the real daemon converts it to.
     """
     os.makedirs(MEDIA_DIR, exist_ok=True)
     name = spec.get("name", media_id)
+    if spec.get("heic"):
+        name = os.path.splitext(name)[0] + ".jpg"
     path = os.path.join(MEDIA_DIR, f"{media_id}-{name}")
     if os.path.exists(path):
         return path
-    if spec["kind"] == "image":
+    if spec["kind"] == "image" and not spec.get("corrupt"):
         size = f"{spec.get('width', 800)}x{spec.get('height', 600)}"
         draw_image(path, spec.get("photo", "#4a6fa5"), size, name)
     else:
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(f"mock attachment: {name}\n")
     return path
+
+
+def thumbnail_file(media_id, spec):
+    """The small picture Google sends ahead of a photo, at a tenth of its size."""
+    os.makedirs(MEDIA_DIR, exist_ok=True)
+    path = os.path.join(MEDIA_DIR, f"{media_id}-thumbnail.jpg")
+    if not os.path.exists(path):
+        size = f"{max(1, spec.get('width', 800) // 10)}x{max(1, spec.get('height', 600) // 10)}"
+        draw_image(path, spec.get("photo", "#4a6fa5"), size, "")
+    return path
+
+
+def original_file(media_id, spec):
+    """The HEIC behind a converted photo. Not a real HEIC: only opened, never drawn."""
+    os.makedirs(MEDIA_DIR, exist_ok=True)
+    path = os.path.join(MEDIA_DIR, f"{media_id}-{spec.get('name', media_id)}")
+    if not os.path.exists(path):
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("mock HEIC original\n")
+    return path
+
+
+def describe_media(media_id, spec, state):
+    """One attachment's wire form in a given state, with the files that state has."""
+    path = ""
+    if state == "ready":
+        path = media_file(media_id, spec)
+    elif state == "thumbnail":
+        path = thumbnail_file(media_id, spec)
+    return {
+        "id": "" if state in ("waiting", "thumbnail") else media_id,
+        "state": state,
+        "path": path,
+        "original": original_file(media_id, spec) if state == "ready" and spec.get("heic") else "",
+        "name": spec.get("name", ""),
+        "kind": spec["kind"],
+        "mime": spec.get("mime", ""),
+        "width": spec.get("width", 0),
+        "height": spec.get("height", 0),
+        "size": spec.get("size", 0),
+    }
 
 
 # TYPING_REPEAT_SECONDS is how often a start is re-sent while somebody keeps
@@ -228,24 +332,32 @@ def build_threads(now, account="google", specs=None):
 def build_media(message_id, entry):
     """The wire form of one message's attachments.
 
-    A photo the real daemon would have fetched with the thread arrives with a
-    path; everything else arrives without one, so the panel lists it by name
-    until someone opens it.
+    A photo the real daemon would have fetched with the thread arrives ready,
+    with a path; everything else arrives in the state its spec names, so the
+    panel draws each state the daemon can report.
     """
     media = []
     for index, spec in enumerate(entry.get("media", [])):
-        media_id = f"{message_id}-media-{index}"
-        media.append({
-            "id": media_id,
-            "path": "" if entry.get("pending") else media_file(media_id, spec),
-            "name": spec.get("name", ""),
-            "kind": spec["kind"],
-            "mime": spec.get("mime", ""),
-            "width": spec.get("width", 0),
-            "height": spec.get("height", 0),
-            "size": spec.get("size", 0),
-        })
+        state = spec.get("state") or ("pending" if entry.get("pending") else "ready")
+        media.append(describe_media(f"{message_id}-media-{index}", spec, state))
     return media
+
+
+def build_history(conversation_id, now, length, account="google"):
+    """A plain thread `length` messages long, oldest first, a minute apart."""
+    return [{
+        "account": account,
+        "id": f"{conversation_id}-msg-{index:04d}",
+        "conversationId": conversation_id,
+        "text": f"history message {index}",
+        "timestamp": now - (length - index) * MINUTE,
+        "outgoing": index % 3 == 0,
+        "sender": "Me" if index % 3 == 0 else "Alex Peternelj",
+        "status": "OUTGOING_COMPLETE" if index % 3 == 0 else "INCOMING_COMPLETE",
+        "replyTo": "",
+        "media": [],
+        "reactions": [],
+    } for index in range(length)]
 
 
 def build_messages(conversation_id, now, account="google"):
@@ -287,6 +399,16 @@ class Mock:
         # Every attachment spec the canned data holds, keyed by media id, so
         # the media command can draw its file on demand.
         self.media_specs = {}
+        # Which messages of each thread the mock's store holds, as indices
+        # into self.messages, keyed by conversation id. Every message for a
+        # canned thread; a history thread is missing the run its read has to
+        # fill from Google.
+        self.stored = {}
+        # How many messages have been sent, so that two sends landing in the
+        # same millisecond still get ids of their own. The daemon draws a fresh
+        # tmp id per send; a clock alone does not, and the panel keeps one
+        # message per id.
+        self.sent = 0
         # Whether Google has rejected the session, which is what MOCK_REJECT_SESSION
         # starts in and what a reauth clears.
         self.rejected = bool(os.environ.get("MOCK_REJECT_SESSION"))
@@ -319,9 +441,81 @@ class Mock:
 
     def thread_messages(self, conversation_id, account="google"):
         if conversation_id not in self.messages:
-            self.messages[conversation_id] = build_messages(conversation_id, self.now, account)
+            length = self.history_length(conversation_id)
+            if length:
+                self.messages[conversation_id] = build_history(conversation_id, self.now, length, account)
+                self.stored[conversation_id] = set(range(length)) - set(missing_run(length))
+            else:
+                self.messages[conversation_id] = build_messages(conversation_id, self.now, account)
+                self.stored[conversation_id] = set(range(len(self.messages[conversation_id])))
             self.remember_media_specs(conversation_id)
+            threading.Thread(target=self.land_full_images, args=(conversation_id,), daemon=True).start()
         return self.messages[conversation_id]
+
+    def history_length(self, conversation_id):
+        """How long a history thread is, or 0 for a canned one."""
+        for index, spec in enumerate(THREADS):
+            if f"conv-{index}" == conversation_id:
+                return spec.get("history", 0)
+        return 0
+
+    def read_messages(self, request_id, request, account):
+        """A messages command: the newest page from Google, the newest from the
+        store when `cached` is set, or the page older than `before`.
+
+        Pages are oldest first. `more` is false once a page reaches the start
+        of the thread. Each Google read is logged on stderr, which is how the
+        gap in a history thread can be seen being filled.
+        """
+        conversation = request.get("conversation", "")
+        limit = request.get("limit") or 50
+        messages = self.thread_messages(conversation, account)
+        stored = self.stored[conversation]
+        before = request.get("before")
+        if before:
+            return self.history_page(request_id, conversation, before, limit)
+        if request.get("cached"):
+            held = sorted(stored)[-limit:]
+            return {"id": request_id, "ok": True, "more": bool(held),
+                    "messages": [messages[index] for index in held]}
+        # A real fetch is a round trip through the phone, so it is worth
+        # seeing the panel's loading state.
+        time.sleep(0.6)
+        self.log(f"google: newest page of {conversation}")
+        newest = range(max(0, len(messages) - limit), len(messages))
+        stored.update(newest)
+        return {"id": request_id, "ok": True, "more": len(messages) > 0,
+                "messages": [messages[index] for index in newest]}
+
+    def history_page(self, request_id, conversation, before, limit):
+        """The page older than `before`, walked out of the store, with Google
+        asked for the run below any message the store cannot vouch for."""
+        messages = self.messages[conversation]
+        stored = self.stored[conversation]
+        anchor = next((i for i, m in enumerate(messages) if m["id"] == before.get("id")), None)
+        if anchor is None:
+            return {"id": request_id, "ok": True, "more": False, "messages": []}
+        time.sleep(0.3)
+        page = []
+        index = anchor - 1
+        while index >= 0 and len(page) < limit:
+            if index not in stored:
+                self.log(f"google: page below {messages[index + 1]['id']}")
+                time.sleep(0.6)
+                stored.update(range(max(0, index - limit + 1), index + 1))
+            page.append(index)
+            index -= 1
+        page.reverse()
+        return {"id": request_id, "ok": True, "more": index >= 0,
+                "messages": [messages[i] for i in page]}
+
+    def land_full_images(self, conversation_id):
+        """The full image behind each thumbnail, a few seconds after the read."""
+        time.sleep(float(os.environ.get("MOCK_FULL_IMAGE_SECONDS", 3)))
+        for message in self.messages.get(conversation_id, []):
+            for index, media in enumerate(message["media"]):
+                if media["state"] == "thumbnail":
+                    self.set_attachment(message, index, "ready")
 
     def remember_media_specs(self, conversation_id):
         script = SCRIPT * 3
@@ -370,11 +564,7 @@ class Mock:
             if conversation == f"conv-{len(THREADS) - 1}":
                 return {"id": request_id, "ok": False,
                         "error": "fetch messages: HTTP 401: the pairing lapsed"}
-            # A real fetch is a round trip through the phone, so it is worth
-            # seeing the panel's loading state.
-            time.sleep(0.6)
-            return {"id": request_id, "ok": True,
-                    "messages": self.thread_messages(conversation, account)}
+            return self.read_messages(request_id, request, account)
         if command == "send":
             self.echo_sent(request.get("conversation", ""), request.get("text", ""),
                            request.get("path", ""), request.get("reply", ""))
@@ -384,7 +574,8 @@ class Mock:
         if command == "delete":
             return self.delete_message(request_id, request.get("message", ""))
         if command == "media":
-            return self.download_media(request_id, request.get("media", ""))
+            return self.download_media(request_id, request.get("message", ""),
+                                       request.get("index", 0))
         if command == "markRead":
             return {"id": request_id, "ok": True}
         return {"id": request_id, "ok": False, "error": f"unknown command {command!r}"}
@@ -439,23 +630,34 @@ class Mock:
             ]
         return {"id": request_id, "ok": True}
 
-    def download_media(self, request_id, media_id):
-        """Draw the file for an attachment the panel asked to open."""
-        spec = self.media_specs.get(media_id)
-        if spec is None:
+    def download_media(self, request_id, message_id, index):
+        """Draw the file for an attachment the panel asked to open.
+
+        Addressed by message and index, as the real daemon's are, because an
+        attachment Google has sent only a thumbnail of has no media id.
+        """
+        message = self.find_message(message_id)
+        if message is None or not 0 <= index < len(message["media"]):
             return {"id": request_id, "ok": False,
-                    "error": f"no attachment known for media {media_id!r}"}
+                    "error": f"no attachment {index} known on message {message_id!r}"}
+        if message["media"][index]["state"] == "waiting":
+            return {"id": request_id, "ok": False,
+                    "error": "download attachment: Google has not sent this attachment yet"}
         # A download is a round trip through the phone, so the panel should be
         # seen coping with one that takes a moment.
         time.sleep(0.8)
-        path = media_file(media_id, spec)
-        message = self.find_message(media_id.rsplit("-media-", 1)[0])
-        if message is not None:
-            for media in message["media"]:
-                if media["id"] == media_id:
-                    media["path"] = path
-            self.write({"event": "message", "message": message})
-        return {"id": request_id, "ok": True, "path": path}
+        media = self.set_attachment(message, index, "ready")
+        return {"id": request_id, "ok": True, "path": media["path"], "media": media}
+
+    def set_attachment(self, message, index, state):
+        """Move one attachment to a new state, and say so the way the daemon does."""
+        spec = self.media_specs.get(f"{message['id']}-media-{index}", {"kind": "file"})
+        media = describe_media(f"{message['id']}-media-{index}", spec, state)
+        message["media"][index] = media
+        self.write({"event": "media", "account": message.get("account", "google"),
+                    "conversationId": message["conversationId"], "messageId": message["id"],
+                    "index": index, "media": media})
+        return media
 
     def echo_sent(self, conversation_id, text, attachment_path, reply_to=""):
         """Push the sent message back, then mark it delivered a moment later.
@@ -470,10 +672,13 @@ class Mock:
 
         Nothing leaves this machine: the mock is the whole of the network.
         """
+        self.sent += 1
+        serial = f"{int(time.time() * 1000)}-{self.sent}"
         media = []
         if attachment_path:
             media.append({
-                "id": f"{conversation_id}-sent-media-{int(time.time() * 1000)}",
+                "id": f"{conversation_id}-sent-media-{serial}",
+                "state": "ready",
                 "path": os.path.expanduser(attachment_path),
                 "name": os.path.basename(attachment_path),
                 "kind": "image" if attachment_path.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")) else "file",
@@ -484,7 +689,7 @@ class Mock:
             })
         message = {
             "account": self.account_of(conversation_id),
-            "id": f"{conversation_id}-sent-{int(time.time() * 1000)}",
+            "id": f"{conversation_id}-sent-{serial}",
             "conversationId": conversation_id,
             "text": text,
             "timestamp": int(time.time() * 1000),
@@ -659,15 +864,21 @@ class Mock:
     def push_photos(self):
         """Send the photos in a second, the way the real daemon does."""
         time.sleep(2)
-        colours = {spec["name"]: spec["avatar"] for spec in THREADS}
+        specs = {spec["name"]: spec for spec in THREADS}
         for threads in self.threads_by_account.values():
             for thread in threads:
-                self.push_photo(thread, colours.get(thread["name"]))
+                self.push_photo(thread, specs.get(thread["name"], {}))
 
-    def push_photo(self, thread, colour):
-        if not colour:
+    def push_photo(self, thread, spec):
+        """The thread's own photo, or the faces a group is drawn as."""
+        if spec.get("avatar"):
+            thread["avatarPath"] = avatar_file(thread["name"], spec["avatar"])
+        elif spec.get("people"):
+            thread["avatarPeople"] = [
+                {"name": name, "avatarPath": avatar_file(name, colour) if colour else ""}
+                for name, colour in spec["people"]]
+        else:
             return
-        thread["avatarPath"] = avatar_file(thread["name"], colour)
         self.write({"event": "conversation", "conversation": thread})
 
 

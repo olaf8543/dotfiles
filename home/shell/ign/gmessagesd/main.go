@@ -303,8 +303,9 @@ A JSON object of cookies, or a bare "Cookie:" header value, also works.
 `
 
 // openStore opens the message database, or says why it could not and carries
-// on without one. Google is readable from the wire either way; only what
-// survives a restart is lost.
+// on with one in memory. Google is readable from the wire either way; only what
+// survives a restart is lost. In memory rather than none, because attachments
+// are fetched with keys the store holds.
 func openStore(log zerolog.Logger) *Store {
 	path, err := storePath()
 	if err == nil {
@@ -315,7 +316,12 @@ func openStore(log zerolog.Logger) *Store {
 		}
 	}
 	log.Err(err).Msg("No message store; threads will not survive a restart")
-	return nil
+	store, memoryErr := OpenMemoryStore()
+	if memoryErr != nil {
+		log.Err(memoryErr).Msg("No message store in memory either; attachments will not download")
+		return nil
+	}
+	return store
 }
 
 // runStdioServe speaks the protocol on stdin and stdout. Logs stay on stderr,

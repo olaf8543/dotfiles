@@ -11,21 +11,27 @@ import qs.services
 // The messages panel: a thread list, or one thread with a box to reply in.
 //
 // The list is driven from the keyboard the way the tasks board is -- j and k
-// walk it, enter opens what is under the cursor. A thread is the other way
-// around: the reply box holds the keyboard so plain letters type, and the keys
-// that are the panel's own are the ones with ctrl on them.
+// walk it, enter opens what is under the cursor. It has no modes.
 //
-// A thread has a second cursor, on one message rather than on the thread.
-// ctrl+j and ctrl+k walk it, and while it is somewhere the plain keys it owns
-// -- y, o, e, d -- act on that message instead of typing. Any other letter
-// takes the cursor off and goes back to typing.
+// A thread is always in one of two modes, the way vim is. In Insert the reply
+// box has the keyboard, letters type, and the only panel keys are the ones
+// with ctrl on them. In Normal the panel has the keyboard and every letter is
+// a command on the message under the cursor: j and k walk it, y, o, e, a and
+// d d act on it, i goes back to typing. A key Normal does not bind is
+// swallowed, never typed. Esc goes from Insert to Normal, and from Normal back
+// to the list.
 //
-// Everything the keys reach, the pointer reaches too: a row or a bubble is
-// clicked to put the cursor on it, the header's arrow goes back to the list,
-// and a reaction is sent from the button beside the bubble or taken back by
-// clicking its own chip.
+// The two are kept apart because a single mode that let some letters act on a
+// message and others type turned a message starting with `a` into a reply.
 //
-// The panel does not print what any of that is. `?`, ctrl+/ in a thread, or
+// Everything the keys reach, the pointer reaches too: a click on a bubble is
+// Normal with the cursor on it, a click on the reply box is Insert, the
+// header's arrow goes back to the list, and a reaction is sent from the button
+// beside the bubble or taken back by clicking its own chip. Hover only shows
+// that button. It never moves the cursor.
+//
+// Nothing says which mode is up beyond the reply box's own focus styling, and
+// the panel does not print what any of the keys are. `?`, ctrl+/ in Insert, or
 // the header's last button show the sheet that does.
 Item {
     id: root
@@ -40,16 +46,26 @@ Item {
     readonly property bool threadOpen: Messages.openConversationId !== ""
     readonly property bool busy: !Messages.ready && !Messages.failure
 
+    // The open thread's mode, "insert" or "normal". Means nothing while the
+    // list is up. See the top of this file.
+    property string mode: "insert"
+
+    // A thread Google will not take a message for, which has nothing to type
+    // into and so no Insert mode.
+    readonly property bool threadReadOnly: Messages.currentConversation?.readOnly ?? false
+
     // The open thread's own row from the list, or a stand-in for the instant
     // before the list has caught up with the thread being open.
     readonly property var headerConversation: Messages.currentConversation ?? ({
             name: qsTr("Thread"),
             group: false,
             avatarPath: "",
-            avatarColour: ""
+            avatarColour: "",
+            avatarPeople: []
         })
 
-    // The message under the thread's own cursor, or null when it is nowhere.
+    // The message under the thread's own cursor, or null when it is nowhere,
+    // which is always the case in Insert mode.
     readonly property var selectedMessage: (thread.item as ThreadView)?.selectedMessage ?? null
 
     // Which message a second `d` would delete. Deleting is irreversible and
@@ -133,27 +149,61 @@ Item {
     }
 
     // Answer the message under the cursor: the reply box keeps what is typed
-    // into it, and the send names the message it answers.
+    // into it, and the send names the message it answers. The next thing to
+    // happen is typing, so the thread goes to Insert.
     //
     // RCS only. Google carries a reply on an RCS thread and nothing on an SMS
     // one, where the same send would arrive as a plain message with nothing to
     // say what it was about.
     function startReply(message: var): void {
+        if (!canType())
+            return;
         if ((Messages.currentConversation?.kind ?? "") !== "RCS") {
             Messages.threadFailure = qsTr("Replies need RCS; this thread is SMS");
             return;
         }
         Messages.threadFailure = "";
         replyingToId = message.id;
-        // The cursor goes off, because the next thing to happen is typing: a
-        // cursor left on the message would take those letters as keys.
-        clearSelection();
-        composerBox()?.focusMessage();
+        setMode("insert");
     }
 
+    // Drop the reply and leave the keyboard where it is. Esc in Normal and
+    // the quote's own button are the two ways here, and neither is asking to
+    // type.
     function cancelReply(): void {
         replyingToId = "";
-        composerBox()?.focusMessage();
+    }
+
+    // Whether Insert mode is open to this thread, saying why on the state line
+    // when it is not.
+    function canType(): bool {
+        if (!threadReadOnly)
+            return true;
+        Messages.threadFailure = qsTr("This thread can't be replied to");
+        return false;
+    }
+
+    // Change the thread's mode and put the keyboard where the new mode wants
+    // it. The pointer clicking into the reply box sets `mode` directly
+    // instead, because the keyboard is already where it clicked.
+    function setMode(next: string): void {
+        mode = next;
+        focusByMode();
+    }
+
+    // Insert gives the keyboard to the reply box, Normal and the list keep it
+    // on the panel. Called whenever something may have moved it: a mode
+    // change, a thread opening, the reply box loading, a picker closing.
+    //
+    // Normal takes it back from the reply box on purpose: a box left with the
+    // keyboard would type the letters that are meant as commands.
+    function focusByMode(): void {
+        if (pickerOpen)
+            return;
+        if (threadOpen && mode === "insert")
+            composerBox()?.focusTyping();
+        else
+            forceActiveFocus();
     }
 
     function close(): void {
@@ -168,9 +218,8 @@ Item {
         return composer.item as Composer;
     }
 
-    // Hand one keypress to whichever view is up, keeping back the ones that
-    // close the panel. A picker takes the keyboard for as long as it is up, so
-    // its own keys never arrive here.
+    // Hand one keypress to whichever view is up. A picker takes the keyboard
+    // for as long as it is up, so its own keys never arrive here.
     function handleKey(event: var): void {
         // The sheet of keys is read and then dismissed; nothing is done while
         // it is up.
@@ -179,96 +228,141 @@ Item {
             helpOpen = false;
             return;
         }
-        if (event.key === Qt.Key_Escape) {
-            event.accepted = true;
-            // Undone in the order they were done: the reply being written,
-            // then the cursor, then the panel itself.
-            if (threadOpen && replyingToId)
-                cancelReply();
-            else if (threadOpen && selectedMessage)
-                clearSelection();
-            else
-                close();
-            return;
-        }
-        if (threadOpen)
-            handleThreadKey(event);
-        else
+        if (!threadOpen)
             handleListKey(event);
+        else if (mode === "insert")
+            handleInsertKey(event);
+        else
+            handleNormalKey(event);
     }
 
-    // In a thread the reply box has the keyboard, so only the keys it leaves
-    // alone reach here.
-    function handleThreadKey(event: var): void {
+    // The reply box has the keyboard and offers every key here before acting
+    // on it, so a key this leaves unaccepted is one that types. The ones taken
+    // here carry ctrl, or are the few a text box has no use for.
+    //
+    // ctrl+j, ctrl+k and ctrl+b are swallowed: they were the old way of moving
+    // around a thread, and Qt binds ctrl+k inside a text field to deleting
+    // the rest of the line.
+    function handleInsertKey(event: var): void {
         const view = threadView();
         const control = (event.modifiers & Qt.ControlModifier) !== 0;
-        // Anything but a second `d` takes the delete back off.
-        if (control || event.key !== Qt.Key_D)
-            deleteArmedId = "";
-
         event.accepted = true;
-        if (control && event.key === Qt.Key_B)
-            Messages.closeConversation();
-        else if (control && event.key === Qt.Key_J)
-            view?.moveSelection(1);
-        else if (control && event.key === Qt.Key_K)
-            view?.moveSelection(-1);
+        if (event.key === Qt.Key_Escape)
+            enterNormalAtNewest();
         else if (control && event.key === Qt.Key_D)
-            view?.scrollBy(0.5);
+            view?.scrollViewBy(0.5);
         else if (control && event.key === Qt.Key_U)
-            view?.scrollBy(-0.5);
+            view?.scrollViewBy(-0.5);
         else if (event.key === Qt.Key_PageDown)
-            view?.scrollBy(1);
+            view?.scrollViewBy(1);
         else if (event.key === Qt.Key_PageUp)
-            view?.scrollBy(-1);
+            view?.scrollViewBy(-1);
         else if (control && event.key === Qt.Key_E)
             choosingEmoji = true;
         else if (control && event.key === Qt.Key_O)
             composerBox()?.toggleAttachment();
         else if (control && event.key === Qt.Key_Slash)
             helpOpen = true;
-        else if (!control && handleMessageKey(event))
-            event.accepted = true;
+        else if (control && (event.key === Qt.Key_J || event.key === Qt.Key_K || event.key === Qt.Key_B))
+            return;
         else
-            declineThreadKey(event);
+            event.accepted = false;
     }
 
-    // Let a key the panel does not own reach the reply box, and take the
-    // message cursor off first if the key is one that types, so that typing
-    // resumes where it left off.
-    function declineThreadKey(event: var): void {
-        event.accepted = false;
-        if (event.text.length > 0)
-            clearSelection();
-    }
-
-    // The keys that act on the message under the cursor, which are plain
-    // letters and so only exist while the cursor is somewhere. Reports whether
-    // the key was one of them.
-    function handleMessageKey(event: var): bool {
+    // The panel has the keyboard and takes every key, so a letter Normal does
+    // not bind does nothing rather than reaching the reply box.
+    function handleNormalKey(event: var): void {
+        const view = threadView();
         const message = selectedMessage;
-        if (!message)
-            return false;
-        const enterOnAnEmptyBox = (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (composerBox()?.empty ?? false);
-        if (event.key === Qt.Key_Question)
+        const control = (event.modifiers & Qt.ControlModifier) !== 0;
+        const shift = (event.modifiers & Qt.ShiftModifier) !== 0;
+        const modifierOnly = [Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_Meta].includes(event.key);
+        event.accepted = true;
+        // Anything but a second `d` takes the delete back off. A modifier
+        // pressed on its own is not a key yet, so it leaves the delete armed.
+        if (!modifierOnly && (control || event.key !== Qt.Key_D))
+            deleteArmedId = "";
+
+        if (event.key === Qt.Key_Escape) {
+            // A reply being written is the one thing Esc undoes before
+            // leaving, and it stays in Normal to do it.
+            if (replyingToId)
+                cancelReply();
+            else
+                Messages.closeConversation();
+        } else if (control && event.key === Qt.Key_D) {
+            view?.scrollBy(0.5);
+        } else if (control && event.key === Qt.Key_U) {
+            view?.scrollBy(-0.5);
+        } else if ((control && event.key === Qt.Key_F) || event.key === Qt.Key_PageDown) {
+            view?.scrollBy(1);
+        } else if ((control && event.key === Qt.Key_B) || event.key === Qt.Key_PageUp) {
+            view?.scrollBy(-1);
+        } else if (control && event.key === Qt.Key_Slash) {
             helpOpen = true;
-        else if (event.key === Qt.Key_Y)
+        } else if (control) {
+            return;
+        } else if (event.key === Qt.Key_J || event.key === Qt.Key_Down) {
+            view?.moveSelection(1);
+        } else if (event.key === Qt.Key_K || event.key === Qt.Key_Up) {
+            view?.moveSelection(-1);
+        } else if (event.key === Qt.Key_G && shift) {
+            view?.selectNewest();
+        } else if (event.key === Qt.Key_G) {
+            view?.selectOldest();
+        } else if (event.key === Qt.Key_I) {
+            if (canType())
+                setMode("insert");
+        } else if (event.key === Qt.Key_Q) {
+            Messages.closeConversation();
+        } else if (event.key === Qt.Key_R && shift) {
+            Messages.reauth();
+        } else if (event.key === Qt.Key_R) {
+            Messages.refreshThread();
+        } else if (event.key === Qt.Key_Question) {
+            helpOpen = true;
+        } else if (message) {
+            handleMessageKey(event, message);
+        }
+    }
+
+    // The keys that act on the message under the cursor.
+    function handleMessageKey(event: var, message: var): void {
+        if (event.key === Qt.Key_Y)
             copyMessage(message);
-        else if (event.key === Qt.Key_O || enterOnAnEmptyBox)
-            openAttachment(message);
+        else if (event.key === Qt.Key_O || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+            openAttachment(message, 0);
         else if (event.key === Qt.Key_E)
             reactingToId = message.id;
         else if (event.key === Qt.Key_A)
             startReply(message);
         else if (event.key === Qt.Key_D)
             armOrDelete(message);
-        else
-            return false;
-        return true;
+    }
+
+    // Esc out of typing. The cursor starts on the newest message every time
+    // rather than where it last was: the newest is the one next to the box
+    // that was just being typed into.
+    function enterNormalAtNewest(): void {
+        setMode("normal");
+        threadView()?.selectNewest();
+    }
+
+    // A click on a bubble, from either mode. The cursor goes on first, so
+    // Normal does not start it on the newest message and jump the view there
+    // on the way.
+    function selectClicked(index: int): void {
+        threadView()?.selectMessage(index, 0);
+        setMode("normal");
     }
 
     function handleListKey(event: var): void {
         const list = threads.item as ConversationList;
+        if (event.key === Qt.Key_Escape) {
+            event.accepted = true;
+            close();
+            return;
+        }
         if (!list)
             return;
         event.accepted = true;
@@ -296,22 +390,40 @@ Item {
     }
 
     // Copy what the message says, or where its attachment landed for one that
-    // says nothing.
+    // says nothing: the file as Google sent it, which for a converted photo is
+    // the HEIC rather than the JPEG drawn from it.
     function copyMessage(message: var): void {
-        Quickshell.clipboardText = message.text || (message.media ?? []).map(media => media.path).filter(path => path).join("\n");
+        Quickshell.clipboardText = message.text || (message.media ?? []).map(media => media.original || media.path).filter(path => path).join("\n");
     }
 
-    // Open a message's attachment in whatever handles the file, downloading it
-    // first if the daemon has not needed to yet.
-    function openAttachment(message: var): void {
-        const media = (message.media ?? [])[0];
+    // Open one of a message's attachments in whatever handles the file,
+    // downloading it first if the daemon has not needed to yet. The original
+    // of a converted photo, since that is the file Google sent. A thumbnail is
+    // not the file, so one drawn as a thumbnail is asked for too.
+    function openAttachment(message: var, index: int): void {
+        const media = (message.media ?? [])[index];
         if (!media)
             return;
-        if (media.path) {
-            Quickshell.execDetached(["xdg-open", media.path]);
+        const file = media.state === "ready" ? (media.original || media.path) : "";
+        if (file) {
+            Quickshell.execDetached(["xdg-open", file]);
             return;
         }
-        Messages.fetchMedia(media.id, path => Quickshell.execDetached(["xdg-open", path]));
+        Messages.fetchMedia(message.id, index, path => Quickshell.execDetached(["xdg-open", path]));
+    }
+
+    // A click on an attachment's chip. A photo is fetched and then drawn in
+    // its bubble, so there is nothing more to do; anything else is opened, the
+    // way `o` opens it.
+    function clickAttachment(messageIndex: int, index: int): void {
+        const message = Messages.messages[messageIndex];
+        const media = (message?.media ?? [])[index];
+        if (!media)
+            return;
+        if (media.kind === "image")
+            Messages.fetchMedia(message.id, index, null);
+        else
+            openAttachment(message, index);
     }
 
     // The first `d` arms, the second deletes.
@@ -340,13 +452,13 @@ Item {
             composerBox()?.insertEmoji(emoji);
     }
 
-    // The pointer's way to the reaction picker. The cursor goes onto the
-    // message first, because the picker acts on whatever it is on.
+    // The pointer's way to the reaction picker, from either mode. The cursor
+    // stays where it is: the picker names its message by id, and sits over
+    // the mode rather than replacing it.
     function reactToMessage(index: int): void {
         const message = Messages.messages[index];
         if (!message)
             return;
-        threadView()?.selectMessage(index, 0);
         reactingToId = message.id;
     }
 
@@ -360,32 +472,63 @@ Item {
         Messages.react(message.id, emoji, mine);
     }
 
-    focus: true
-    Keys.onPressed: event => root.handleKey(event)
-
-    // A panel that is up is a panel being typed at. In a thread the composer
-    // takes the keyboard from here as soon as it loads.
-    Component.onCompleted: forceActiveFocus()
-
-    onThreadOpenChanged: {
+    // A thread opened, closed, or was replaced under the panel by one a
+    // notification asked for. All three are the same thing here: whatever was
+    // up over the last thread comes down, the message being answered is the
+    // one the new thread's draft was left answering, and the thread starts in
+    // Insert, because opening a thread is mostly done to answer it. A
+    // read-only one has nothing to type into and starts in Normal.
+    function threadChanged(): void {
         reactingToId = "";
-        replyingToId = "";
         choosingEmoji = false;
         helpOpen = false;
         deleteArmedId = "";
-        if (!threadOpen)
-            forceActiveFocus();
+        replyingToId = Messages.draftFor(Messages.openConversationId).replyTo;
+        threadView()?.clearSelection();
+        setMode(threadReadOnly ? "normal" : "insert");
     }
 
-    // A picker had the keyboard. The reply box takes it back, or the panel
-    // itself while the thread list is up.
+    focus: true
+
+    // Only the keys sent here, while the panel itself has the keyboard. The
+    // reply box and the pickers pass on the keys they do not take, and those
+    // must not come back round as Normal-mode commands.
+    Keys.onPressed: event => {
+        if (root.activeFocus)
+            root.handleKey(event);
+    }
+
+    // A panel that is up is a panel being typed at. In a thread the composer
+    // takes the keyboard from here once it loads, if the thread is in Insert.
+    Component.onCompleted: forceActiveFocus()
+
+    // Leaving Insert, or never having been in it, needs nothing more. Coming
+    // into it takes the cursor away, since Insert has none.
+    onModeChanged: {
+        deleteArmedId = "";
+        if (mode === "insert")
+            threadView()?.clearSelection();
+    }
+
+    // The list can catch up with an open thread after it opened in Insert,
+    // and only then say the thread takes no messages.
+    onThreadReadOnlyChanged: {
+        if (threadOpen && threadReadOnly && mode === "insert")
+            setMode("normal");
+    }
+
+    // The message being answered is the panel's half of the thread's draft.
+    // Every change to it happens while its own thread is open, so the thread
+    // it is kept under is always the open one.
+    onReplyingToIdChanged: Messages.setDraft(Messages.openConversationId, {
+        replyTo: replyingToId
+    })
+
+    // A picker had the keyboard. It goes back to the mode the picker was
+    // opened over.
     onPickerOpenChanged: {
-        if (pickerOpen)
-            return;
-        if (threadOpen)
-            composerBox()?.focusMessage();
-        else
-            forceActiveFocus();
+        if (!pickerOpen)
+            focusByMode();
     }
 
     ColumnLayout {
@@ -487,8 +630,12 @@ Item {
             visible: active
 
             sourceComponent: ThreadView {
+                cursorShown: root.mode === "normal"
+
+                onMessageClicked: index => root.selectClicked(index)
                 onReactRequested: index => root.reactToMessage(index)
                 onReactionClicked: (index, emoji) => root.toggleReaction(index, emoji)
+                onAttachmentClicked: (index, attachment) => root.clickAttachment(index, attachment)
             }
         }
 
@@ -540,10 +687,15 @@ Item {
             active: root.threadOpen
             visible: active
 
+            onLoaded: root.focusByMode()
+
             sourceComponent: Composer {
                 replyingTo: root.replyingTo
 
                 onPanelKeyPressed: event => root.handleKey(event)
+                // A click into the box. The keyboard is already where the
+                // click put it, so only the mode changes.
+                onFocusTaken: root.mode = "insert"
                 onSent: {
                     root.replyingToId = "";
                     // A message of one's own is always worth seeing land, and
@@ -554,6 +706,17 @@ Item {
                 onReplyCancelled: root.cancelReply()
             }
         }
+    }
+
+    // A thread is opened and closed on the service rather than here, and a
+    // notification can replace one thread with another without the panel
+    // being asked at all.
+    Connections {
+        function onOpenConversationIdChanged(): void {
+            root.threadChanged();
+        }
+
+        target: Messages
     }
 
     Loader {
@@ -575,7 +738,9 @@ Item {
         id: reactions
 
         ReactionPicker {
-            message: root.selectedMessage ?? ({
+            // By id rather than the message under the cursor: the pointer
+            // opens this from Insert, where there is no cursor.
+            message: Messages.messageById(root.reactingToId) ?? ({
                     id: "",
                     reactions: []
                 })

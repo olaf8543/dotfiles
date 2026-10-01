@@ -22,20 +22,20 @@ StyledRect {
 
     // How wide the key column is, so every description starts at the same
     // place down the sheet. Wide enough for the longest pair of keys in it,
-    // which is `ctrl+j / ctrl+k`.
+    // which is `ctrl+d / ctrl+u`.
     readonly property int keyWidth: 160
 
     // What one line of a section is: [keys, what they do]. Each section is a
     // property of its own, so the table stays legible after the formatter has
     // collapsed every array in this file onto one line.
     readonly property var listKeys: [["j / k", qsTr("move down / up")], ["g / G", qsTr("jump to the top / bottom")], ["enter", qsTr("open the thread")], ["r", qsTr("re-read, or retry what went wrong")], ["R", qsTr("rebuild the session Google rejected")], ["escape", qsTr("close the panel")]]
-    readonly property var threadKeys: [["enter", qsTr("send")], ["ctrl+b", qsTr("back to the list")], ["ctrl+j / ctrl+k", qsTr("move the message cursor")], ["ctrl+d / ctrl+u", qsTr("half a screen, cursor along")], ["page down / up", qsTr("a whole screen, cursor along")], ["ctrl+e", qsTr("emoji picker")], ["ctrl+o", qsTr("attach a file by path")], ["ctrl+/", qsTr("this sheet")], ["escape", qsTr("reply off, cursor off, then close")]]
-    readonly property var cursorKeys: [["y", qsTr("copy the text, or the file's path")], ["o", qsTr("open the attachment")], ["enter", qsTr("the same, on an empty reply box")], ["e", qsTr("react to it")], ["a", qsTr("reply to it, on an RCS thread")], ["d d", qsTr("delete it, on the phone as well")]]
+    readonly property var insertKeys: [["enter", qsTr("send")], ["shift+enter", qsTr("a new line, and no send")], ["ctrl+v", qsTr("paste, or attach the clipboard's picture")], ["ctrl+e", qsTr("emoji picker")], ["ctrl+o", qsTr("attach a file by path")], ["ctrl+d / ctrl+u", qsTr("scroll half a screen")], ["page down / up", qsTr("scroll a whole screen")], ["ctrl+/", qsTr("this sheet")], ["escape", qsTr("stop typing, cursor on the newest")]]
+    readonly property var normalKeys: [["j / k", qsTr("move the cursor down / up")], ["g / G", qsTr("the oldest / newest message")], ["ctrl+d / ctrl+u", qsTr("half a screen, cursor along")], ["ctrl+f / ctrl+b", qsTr("a whole screen, cursor along")], ["y", qsTr("copy the text, or the file's path")], ["o, enter", qsTr("open the attachment")], ["e", qsTr("react to it")], ["a", qsTr("reply to it, on an RCS thread")], ["d d", qsTr("delete it, on the phone as well")], ["i", qsTr("back to typing")], ["r", qsTr("re-read the thread")], ["R", qsTr("rebuild the session Google rejected")], ["q", qsTr("back to the list")], ["escape", qsTr("drop the reply, then back to the list")], ["?", qsTr("this sheet")]]
     readonly property var reactionKeys: [["h / l", qsTr("walk the emoji")], ["1 - 9", qsTr("reach one outright")], ["enter", qsTr("send it, or take it back")], ["/", qsTr("every other emoji")], ["escape", qsTr("close it")]]
-    readonly property var pointerActions: [[qsTr("click a row"), qsTr("open the thread")], [qsTr("hover a bubble"), qsTr("put the cursor on it")], [qsTr("click the button"), qsTr("react to that message")], [qsTr("click a chip"), qsTr("send it, or take it back")]]
+    readonly property var pointerActions: [[qsTr("click a row"), qsTr("open the thread")], [qsTr("click a bubble"), qsTr("cursor on it, keys act on it")], [qsTr("click the reply box"), qsTr("back to typing")], [qsTr("hover a bubble"), qsTr("shows the react button")], [qsTr("click the button"), qsTr("react to that message")], [qsTr("click a chip"), qsTr("send it, or take it back")]]
 
     // The sheet, as [[section, lines]].
-    readonly property var sections: [[qsTr("The thread list"), listKeys], [qsTr("In a thread"), threadKeys], [qsTr("On the message under the cursor"), cursorKeys], [qsTr("In the reaction picker"), reactionKeys], [qsTr("With the pointer"), pointerActions]]
+    readonly property var sections: [[qsTr("The thread list"), listKeys], [qsTr("Typing (Insert)"), insertKeys], [qsTr("Moving around (Normal)"), normalKeys], [qsTr("In the reaction picker"), reactionKeys], [qsTr("With the pointer"), pointerActions]]
 
     signal cancelled
 

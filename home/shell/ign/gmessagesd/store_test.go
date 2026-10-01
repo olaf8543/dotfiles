@@ -44,6 +44,31 @@ func TestStoreReadsConversationsBackInPanelOrder(t *testing.T) {
 	}
 }
 
+func TestStoreKeepsAGroupsFaces(t *testing.T) {
+	store := newTestStore(t)
+	people := []AvatarPerson{
+		{Name: "Ada", AvatarPath: "/cache/ada.jpg"},
+		{Name: "Grace"},
+	}
+	if err := store.PutConversations("google", []Conversation{
+		{ID: "c1", Name: "Lunch", Group: true, AvatarPeople: people},
+	}); err != nil {
+		t.Fatalf("put conversations: %v", err)
+	}
+
+	convs, err := store.Conversations("google", 0)
+	if err != nil {
+		t.Fatalf("read conversations: %v", err)
+	}
+	if len(convs) != 1 {
+		t.Fatalf("got %d conversations, want 1", len(convs))
+	}
+	got := convs[0].AvatarPeople
+	if len(got) != 2 || got[0] != people[0] || got[1] != people[1] {
+		t.Errorf("got %+v, want %+v", got, people)
+	}
+}
+
 func TestStoreKeepsAccountsApart(t *testing.T) {
 	store := newTestStore(t)
 	if err := store.PutConversations("google", []Conversation{{ID: "c1", Name: "Ada"}}); err != nil {
@@ -363,4 +388,147 @@ func TestBridgeWithoutAStoreDoesNotPanic(t *testing.T) {
 	}
 	bridge.rememberConversations([]Conversation{{ID: "c1"}})
 	bridge.rememberMessages([]Message{{ID: "m1"}})
+}
+
+// A message update carries an attachment's ids and keys, never its files, so
+// an update must leave the files the row already has where they are. Before
+// the attachments table, describing a message wrote an empty path over the
+// stored one on every restart.
+func TestStoreKeepsAnAttachmentsFilesThroughAnUpdate(t *testing.T) {
+	store := newTestStore(t)
+	downloaded := attachment{
+		MessageID: "m1", Index: 0, MediaID: "media-1", DecryptionKey: []byte{1},
+		Path: "/cache/a.jpg", DownloadedAt: 1000,
+	}
+	if err := store.PutAttachments("google", []attachment{downloaded}); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	update := attachment{MessageID: "m1", Index: 0, ThumbnailID: "thumb-1"}
+	if err := store.PutAttachments("google", []attachment{update}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	got, found, err := store.Attachment("google", "m1", 0)
+	if err != nil || !found {
+		t.Fatalf("got (%v, %v)", found, err)
+	}
+	if got.Path != "/cache/a.jpg" || got.DownloadedAt != 1000 {
+		t.Errorf("files: got path %q downloaded %d, want both kept", got.Path, got.DownloadedAt)
+	}
+	if got.MediaID != "media-1" || len(got.DecryptionKey) != 1 {
+		t.Errorf("an update without the id took it away: got %+v", got)
+	}
+	if got.ThumbnailID != "thumb-1" {
+		t.Errorf("thumbnail id: got %q, want the one that arrived", got.ThumbnailID)
+	}
+}
+
+// The first download is the one that counts: a file fetched again after the
+// cache was cleared is the same attachment, downloaded once already.
+func TestStoreKeepsTheFirstDownloadTime(t *testing.T) {
+	store := newTestStore(t)
+	for _, at := range []int64{1000, 2000} {
+		if err := store.PutAttachments("google", []attachment{{MessageID: "m1", Path: "/cache/a.jpg", DownloadedAt: at}}); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+	}
+	got, _, _ := store.Attachment("google", "m1", 0)
+	if got.DownloadedAt != 1000 {
+		t.Errorf("got %d, want 1000", got.DownloadedAt)
+	}
+}
+
+// The media JSON describes an attachment, and the attachments table says where
+// its file is. A path left in the JSON would be a second answer to go stale.
+func TestStoreKeepsFilesOutOfTheMediaColumn(t *testing.T) {
+	store := newTestStore(t)
+	message := Message{ID: "m1", ConversationID: "c1", Media: []Media{{
+		ID: "media-1", Kind: "image", Name: "cat.jpg", State: "ready",
+		Path: "/cache/cat.jpg", Original: "/cache/cat.heic",
+	}}}
+	if err := store.PutMessages("google", []Message{message}); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if message.Media[0].Path != "/cache/cat.jpg" {
+		t.Error("storing a message changed the caller's copy")
+	}
+
+	got, found, err := store.Message("google", "m1")
+	if err != nil || !found {
+		t.Fatalf("got (%v, %v)", found, err)
+	}
+	media := got.Media[0]
+	if media.Path != "" || media.Original != "" || media.State != "" {
+		t.Errorf("got %+v, want the describing fields only", media)
+	}
+	if media.Name != "cat.jpg" || media.Kind != "image" {
+		t.Errorf("got %+v, want the describing fields kept", media)
+	}
+}
+
+func TestStoreDeletesAMessagesAttachments(t *testing.T) {
+	store := newTestStore(t)
+	if err := store.PutMessages("google", []Message{{ID: "m1", ConversationID: "c1"}}); err != nil {
+		t.Fatalf("put message: %v", err)
+	}
+	if err := store.PutAttachments("google", []attachment{{MessageID: "m1"}, {MessageID: "m1", Index: 1}}); err != nil {
+		t.Fatalf("put attachments: %v", err)
+	}
+	if err := store.DeleteMessage("google", "m1"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	rows, err := store.Attachments("google", []string{"m1"})
+	if err != nil || len(rows) != 0 {
+		t.Errorf("got (%v, %v), want no attachments left", rows, err)
+	}
+}
+
+// A database from before the attachments table recorded downloaded files in
+// the media JSON. They carry over once, as downloaded, so one the user has
+// since cleared reads as not downloaded rather than being fetched again.
+func TestStoreImportsTheFilesAnOlderDatabaseRecorded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "messages.db")
+	store, err := OpenStore(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	_, err = store.db.Exec(`INSERT INTO messages
+        (account, id, conversation_id, text, timestamp, outgoing, sender, status, media, reactions)
+        VALUES ('google', 'm1', 'c1', '', 1, 0, '', '', ?, '[]')`,
+		`[{"id":"","kind":"image"},{"id":"media-2","path":"/cache/b.jpg","kind":"image","mime":"image/jpeg"}]`)
+	if err != nil {
+		t.Fatalf("insert an old row: %v", err)
+	}
+	store.Close()
+
+	store, err = OpenStore(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer store.Close()
+	rows, err := store.Attachments("google", []string{"m1"})
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if len(rows["m1"]) != 1 {
+		t.Fatalf("got %+v, want the one attachment that had a file", rows)
+	}
+	got := rows["m1"][1]
+	if got.Path != "/cache/b.jpg" || got.MediaID != "media-2" || got.DownloadedAt == 0 {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestMemoryStoreHoldsAttachments(t *testing.T) {
+	store, err := OpenMemoryStore()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	if err = store.PutAttachments("google", []attachment{{MessageID: "m1", MediaID: "media-1"}}); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if got, found, err := store.Attachment("google", "m1", 0); err != nil || !found || got.MediaID != "media-1" {
+		t.Errorf("got (%+v, %v, %v)", got, found, err)
+	}
 }

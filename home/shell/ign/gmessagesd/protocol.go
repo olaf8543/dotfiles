@@ -34,14 +34,29 @@ type backend interface {
 	Status() Status
 	Conversations(count int) []Conversation
 	RefreshConversations(ctx context.Context, count int) ([]Conversation, error)
-	Messages(ctx context.Context, conversationID string, count int) ([]Message, error)
+	// Messages is one page of a thread: the newest from the network, the
+	// newest from the store alone when cached is set, or the page older than
+	// before.
+	Messages(ctx context.Context, conversationID string, count int, before *Cursor, cached bool) (MessagePage, error)
 	Send(ctx context.Context, message Outgoing) (string, error)
 	React(ctx context.Context, conversationID, messageID, emoji string, remove bool) error
 	DeleteMessage(ctx context.Context, messageID string) error
-	FetchMedia(ctx context.Context, mediaID string) (string, error)
+	// FetchMedia downloads one attachment of a message, by its place among
+	// the message's attachments, and returns it in its new state.
+	FetchMedia(ctx context.Context, conversationID, messageID string, index int) (Media, error)
 	MarkRead(ctx context.Context, conversationID, messageID string) error
 	// Reauth rebuilds the account's session on demand, for the panel's retry.
 	Reauth(ctx context.Context) error
+}
+
+// MessagePage is one page of a thread, oldest first.
+type MessagePage struct {
+	Messages []Message
+	// More is false once the page reaches the start of the thread.
+	More bool
+	// Problem is a failure that left the page short rather than empty, such
+	// as Google refusing to fill a gap in older history.
+	Problem string
 }
 
 // Outgoing is one message on its way out: what to send, where, and what it is
@@ -153,7 +168,15 @@ func (p *Protocol) pushEvents(ctx context.Context, writes *lockedWriter, events 
 	}
 }
 
+// readRequests answers one command at a time, in the order they arrive,
+// except media: a download can take as long as the file is large, and every
+// command behind it would wait. Each media command is answered on its own
+// goroutine when its download ends. The panel matches answers to commands by
+// id, so the order they come back in does not matter.
 func (p *Protocol) readRequests(ctx context.Context, in io.Reader, writes *lockedWriter) {
+	var downloads sync.WaitGroup
+	defer downloads.Wait()
+
 	lines := bufio.NewScanner(in)
 	lines.Buffer(make([]byte, 0, 64*1024), maxRequestBytes)
 	for lines.Scan() {
@@ -163,6 +186,12 @@ func (p *Protocol) readRequests(ctx context.Context, in io.Reader, writes *locke
 		var req Request
 		if err := json.Unmarshal(lines.Bytes(), &req); err != nil {
 			_ = writes.WriteJSON(Response{OK: false, Error: fmt.Sprintf("bad request: %v", err)})
+			continue
+		}
+		if req.Cmd == "media" {
+			downloads.Go(func() {
+				_ = writes.WriteJSON(p.handle(ctx, req))
+			})
 			continue
 		}
 		if err := writes.WriteJSON(p.handle(ctx, req)); err != nil {
@@ -203,11 +232,13 @@ func (p *Protocol) handle(ctx context.Context, req Request) Response {
 		}
 		return Response{ID: req.ID, OK: true, Conversations: conversations}
 	case "messages":
-		messages, err := account.Messages(ctx, req.Conversation, req.Limit)
+		page, err := account.Messages(ctx, req.Conversation, req.Limit, req.Before, req.Cached)
 		if err != nil {
 			return fail(err)
 		}
-		return Response{ID: req.ID, OK: true, Messages: messages}
+		// A page that came back short says why alongside what it has, so the
+		// panel can draw both.
+		return Response{ID: req.ID, OK: true, Messages: page.Messages, More: &page.More, Error: page.Problem}
 	case "send":
 		outgoing := Outgoing{
 			ConversationID: req.Conversation,
@@ -230,11 +261,11 @@ func (p *Protocol) handle(ctx context.Context, req Request) Response {
 		}
 		return Response{ID: req.ID, OK: true}
 	case "media":
-		path, err := account.FetchMedia(ctx, req.Media)
+		media, err := account.FetchMedia(ctx, req.Conversation, req.Message, req.Index)
 		if err != nil {
 			return fail(err)
 		}
-		return Response{ID: req.ID, OK: true, Path: path}
+		return Response{ID: req.ID, OK: true, Path: media.Path, Media: &media}
 	case "markRead":
 		if err := account.MarkRead(ctx, req.Conversation, req.Message); err != nil {
 			return fail(err)

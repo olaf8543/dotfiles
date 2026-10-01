@@ -153,16 +153,59 @@ is a fallback, not the path to plan on.
 
 One `conversations` table and one `messages` table, both keyed by
 `(account, id)`, so a second network could be added without either key changing.
-A message's attachments and reactions are held as the wire JSON, because they
-are only ever read and written whole.
+A message's reactions are held as the wire JSON, because they are only ever read
+and written whole. So is what describes its attachments (name, kind, mime, size,
+width, height), and nothing about their files.
 
-Google is read wire-first, so the store is a cache: it survives a restart and
-answers a 401. A rejected session shows the last good list with the error line
-above it, rather than an empty panel and an error line. The daemon still runs
-without the store -- Google works entirely from the wire -- and says so at
-startup:
+The files live in a third table, `attachments`, keyed by
+`(account, message_id, idx)`: the media and thumbnail ids, their decryption
+keys, the part id that asking for a full-size image needs, the file paths, and
+when the file was first downloaded. Keyed by place rather than by media id,
+because Google sends some attachments with no media id yet, and while it is
+empty it is not unique. A message update fills in ids and keys that have arrived
+and never takes a path or the download time away. A database from before the
+table carries its recorded file paths over once, on open, as downloaded.
+
+The store is where a thread's history comes from. Opening a thread draws the
+store's newest page at once (`cached: true`), then asks Google for its newest
+page and merges that in. Scrolling up to the oldest loaded message loads the
+page above it, which the daemon walks out of the store and fills from Google
+only where it has to. Nothing backfills every thread at startup; a thread is
+paged in as far as someone scrolls.
+
+The store cannot know what it missed while the daemon was off, so every message
+row carries `gap_before`: 0 when the store can vouch that the next older row is
+really the message before it, 1 when there may be messages in between. A Google
+page sets it to 0 on all of its messages but the oldest, and on the message it
+was fetched below. A push sets 1. A deletion moves the deleted row's 1 onto the
+row after it. An empty page fetched below a message marks that message as the
+start of the thread. The full rules are ADR-0001 in
+`~/.scratch/TASK-messages-history-modes/`.
+
+Reading older history walks back from the anchor while each step is vouched
+for. At a gap the daemon asks Google for the page below it, stores that as a
+run, and walks on. So history the store has only from pushes costs one Google
+read per page the first time it is scrolled through, and none after. A Google
+failure part way answers with what the walk had, `more: true`, and the error
+in the reply's `error`; scrolling up again tries again. `more: false` is the
+start of the thread, and the panel stops asking.
+
+A message deleted on the phone is deleted from the store too. Google sends the
+deletion as the message with status `MESSAGE_DELETED` and timestamp 0; older
+daemons stored those, which sorted them to the start of their threads, so
+opening the store purges them.
+
+A rejected session still shows the last good list with the error line above it,
+and a thread whose newest page Google refuses is answered from the store. For
+attachments the store is the only copy of the keys, so the daemon never runs
+without one. A database file that will not open gets an in-memory store
+instead, and the daemon says so at startup:
 
     WRN No message store; threads will not survive a restart
+
+On the wire, a `messages` command takes `before: {id, timestamp}` for the page
+older than that message and `cached: true` for the store's newest page alone.
+Every answer carries `more`.
 
 ## Checking it works before touching the shell
 
@@ -185,7 +228,14 @@ colour Google gives the thread when it does not.
   a thread named after a number gets a person icon, because a number has no
   initials.
 - A group shows its own picture if the group has one.
-- The thread's own photo sits beside the name in the header while it is open.
+- A group Google has no picture for is drawn as the people in it: up to three of
+  their photos in the one circle. Two sit corner to corner, the second barely
+  overlapping the first, the way the phone draws them; three sit edge to edge as
+  a triangle. The ones with a photo go in first. A group where nobody has one
+  keeps its single monogram, because initials in a circle half the size say less
+  than the thread's own does.
+- The thread's picture, pile or not, sits beside the name in the header while it
+  is open.
 - They are cached as files under `~/.cache/gmessagesd/avatars`, named after the
   bytes, so a contact who changes their picture gets a new file rather than a
   stale one. Deleting the directory costs one refetch.
@@ -217,13 +267,13 @@ people's numbers, and it never leaves the machine.
 
 ## Keys
 
-Nothing on the panel lists them: `?` in the thread list, `ctrl+/` in a thread,
-or the `?` button in the header shows a sheet of every key, and the next key
-puts it away again. The header line under the title is for what has gone wrong
--- an error, a refused send, `d` waiting for its second press -- and is empty
-when nothing has.
+Nothing on the panel lists them: `?` in the thread list or in Normal mode,
+`ctrl+/` while typing, or the `?` button in the header shows a sheet of every
+key, and the next key puts it away again. The header line under the title is for
+what has gone wrong (an error, a refused send, `d` waiting for its second press)
+and is empty when nothing has.
 
-In the thread list:
+In the thread list, which has no modes:
 
 | Key       | Does                                |
 | --------- | ----------------------------------- |
@@ -235,53 +285,110 @@ In the thread list:
 | `?`       | the sheet of keys                   |
 | `escape`  | close the panel                     |
 
-In a thread the reply box has the keyboard, so plain letters type:
+A thread is always in one of two modes, the way vim is. It opens in Insert,
+where the reply box has the keyboard and letters type. `escape` goes to Normal,
+where the panel has the keyboard, one message is under the cursor, and letters
+are commands. Nothing says which mode is up except the reply box: it draws
+focused in Insert and unfocused in Normal.
 
-| Key                     | Does                                        |
-| ----------------------- | ------------------------------------------- |
-| `enter`                 | send                                        |
-| `ctrl+b`                | back to the list                            |
-| `ctrl+j` / `ctrl+k`     | move the message cursor down / up           |
-| `ctrl+d` / `ctrl+u`     | half a screen down / up, cursor along       |
-| `page down` / `page up` | a whole screen, cursor along                |
-| `ctrl+e`                | emoji picker                                |
-| `ctrl+o`                | attach a file by path                       |
-| `ctrl+/`                | the sheet of keys                           |
-| `escape`                | drop the reply, then the cursor, then close |
+The split exists because the old single mode let some letters act on a message
+and others type. A message that started with `a` became a reply.
+
+Insert:
+
+| Key                     | Does                                     |
+| ----------------------- | ---------------------------------------- |
+| `enter`                 | send                                     |
+| `shift+enter`           | a new line, and no send                  |
+| `ctrl+v`                | paste, or attach the clipboard's picture |
+| `ctrl+e`                | emoji picker, into the reply box         |
+| `ctrl+o`                | attach a file by path                    |
+| `ctrl+d` / `ctrl+u`     | scroll half a screen, no cursor          |
+| `page down` / `page up` | scroll a whole screen, no cursor         |
+| `ctrl+/`                | the sheet of keys                        |
+| `escape`                | Normal, cursor on the newest message     |
+
+`ctrl+j`, `ctrl+k` and `ctrl+b` do nothing in Insert. They were the old way
+around a thread, and Qt binds `ctrl+k` in a text box to deleting the rest of the
+line, so the panel swallows them.
+
+Normal:
+
+| Key                     | Does                                                     |
+| ----------------------- | -------------------------------------------------------- |
+| `j` / `k`, arrows       | move the cursor down / up                                |
+| `g` / `G`               | the oldest loaded message / the newest                   |
+| `ctrl+d` / `ctrl+u`     | half a screen, cursor along                              |
+| `ctrl+f` / `ctrl+b`     | a whole screen, cursor along                             |
+| `page down` / `page up` | the same                                                 |
+| `y`                     | copy the text, or the attachment's path for a bare photo |
+| `o`, `enter`            | open the attachment in whatever handles the file         |
+| `e`                     | react to it                                              |
+| `a`                     | reply to it, on an RCS thread, then Insert               |
+| `d` `d`                 | delete it, on the phone as well                          |
+| `i`                     | Insert                                                   |
+| `r`                     | re-read the thread from Google                           |
+| `R`                     | rebuild the session Google rejected                      |
+| `q`                     | back to the list                                         |
+| `escape`                | drop a reply being written, or else back to the list     |
+| `?`                     | the sheet of keys                                        |
+
+`g` is a single press, not `gg`, the same as in the list. Any key Normal does
+not bind is swallowed, so a stray `z` does nothing and types nothing.
+
+Older messages load on their own whenever the oldest loaded one comes into
+view, by `k`, `ctrl+u`, `ctrl+b`, the wheel or a drag, and the view keeps its
+place while the page goes in. `k` on the oldest loaded message waits for that
+page and steps into it. `g` goes to the oldest loaded message. Arriving
+there starts one load, as any scroll to the top does, and the view stays on that
+message as the page goes in above it, so `g` never sets off a chain of loads. `r`
+merges Google's newest page in and keeps the older pages already loaded.
+
+### The reply box
+
+It holds as many lines as are typed into it. `shift+enter` breaks a line and
+`enter` sends, so a text written as three lines arrives as three lines. The box
+grows a line at a time to six and scrolls after that, which is what makes a long
+message readable before it goes rather than after.
+
+What is typed is kept per thread and survives leaving: walk back to the list,
+read another thread, close the panel from the border, and the half-written
+message -- with its pasted picture and the message it was answering -- is still
+there on the way back in. Drafts are held in the shell's own memory and nowhere
+else, so they last as long as the shell runs; nothing unsent is written to disk.
 
 ### The message cursor
 
-`ctrl+j` and `ctrl+k` put a cursor on one message -- the first press starts at
-the newest -- and the bubble under it is outlined. While it is somewhere, these
-plain keys act on that message instead of typing:
-
-| Key      | Does                                                     |
-| -------- | -------------------------------------------------------- |
-| `y`      | copy the text, or the attachment's path for a bare photo |
-| `o`      | open the attachment in whatever handles the file         |
-| `enter`  | the same, but only while the reply box is empty          |
-| `e`      | react to it                                              |
-| `a`      | reply to it, on an RCS thread                            |
-| `d` `d`  | delete it, on the phone as well                          |
-| `escape` | take the cursor off                                      |
-
-Anything else you type takes the cursor off and lands in the reply box, so there
-is no mode to get stuck in.
+The cursor only exists in Normal. `escape` out of Insert puts it on the newest
+message every time, rather than where it was last, because the newest is the one
+next to the box that was just being typed into. A read-only thread has nothing
+to type into, so it opens in Normal, and `i` or `a` there says "This thread
+can't be replied to" in the header line.
 
 Deleting takes `d` twice, and the header says so between the presses, because it
-cannot be undone: the message goes from the phone too.
+cannot be undone: the message goes from the phone too. Any other key takes the
+first `d` back.
 
 `ctrl+d` and `ctrl+u` scroll and bring the cursor with them, onto whichever
-message is now at the edge they moved towards -- a cursor left behind up the
-history is what makes the next `ctrl+j` jump the view back to it.
+message is now at the edge they moved towards. A cursor left behind up the
+history is what makes the next `j` jump the view back to it. The same keys in
+Insert scroll the view alone, since Insert has no cursor.
+
+The view holds the cursor by message id, not by position, so a message deleted
+above it or a page loaded above it leaves it on the same message.
+
+Pickers and the sheet of keys sit over a mode rather than being one. Closing a
+picker gives the keyboard back to the mode that opened it, and reacting from
+Normal leaves the cursor on the same message.
 
 ### Replies
 
 `a` on the message under the cursor answers that message rather than adding to
-the thread: a quote of it appears above the reply box, what is typed next is
-sent as an answer to it, and the bubble that comes back is drawn with the same
-quote above what it says. `escape` or the `x` on the quote drops it and leaves
-what has been typed alone.
+the thread: a quote of it appears above the reply box, the thread goes to
+Insert, what is typed next is sent as an answer to it, and the bubble that comes
+back is drawn with the same quote above what it says. To drop the quote, press
+`escape` twice (Insert to Normal, then the quote), or click the `x` on it.
+Either leaves what has been typed alone.
 
 RCS only. Google carries a reply on an RCS thread and nothing at all on an SMS
 one, where the same send would arrive as an ordinary message with nothing to say
@@ -290,8 +397,8 @@ of sending one.
 
 What comes back on the wire is the replied-to message's id and nothing else, so
 the quote is drawn from the thread the panel is already holding. A reply to
-something further back than the hundred messages it fetched is quoted as "an
-earlier message".
+something further back than the pages loaded so far is quoted as "an earlier
+message" until scrolling up loads it.
 
 ### Reactions
 
@@ -327,18 +434,72 @@ converted again each time; one search of 120 costs about 3 ms.
 
 ### Attachments
 
-An incoming photo is drawn in its bubble. Everything else -- a video, a file, or
-a photo too big to fetch unasked -- is listed by name and size, and `o` on it
-downloads the file and opens it.
+An incoming photo is drawn in its bubble. Everything else (a video, a file, a
+photo too big to fetch unasked) is listed by name and size, and `o` on it, or a
+click on its name, downloads the file and opens it. A click on a photo's name
+downloads it and draws it.
 
-- The daemon fetches a photo as its thread is read, up to 25 MB, because the
-  panel draws it. Anything else waits for `o`, because until then nothing needs
-  the file.
+Google does not always send a photo whole. The daemon follows the mautrix
+bridge's order for each attachment: the full file if it has its id, else the
+thumbnail plus a request to the phone for the full size, else bytes sent inline,
+else nothing yet. Each attachment reaches the panel with a `state`:
+
+| State           | Drawn as                                               |
+| --------------- | ------------------------------------------------------ |
+| `ready`         | the photo                                              |
+| `thumbnail`     | the thumbnail, in the full photo's box, until it lands |
+| `pending`       | its name; a photo is being fetched                     |
+| `waiting`       | "Waiting for attachment": Google has sent nothing yet  |
+| `notDownloaded` | its name and "Not downloaded"                          |
+| `failed`        | its name; the last download failed                     |
+
+- The daemon fetches a photo up to 25 MB as its thread is read and as it is
+  pushed, in every thread, because the panel draws it. Anything else waits for
+  `o`, because until then nothing needs the file.
+- The full image behind a thumbnail arrives as an update to the same message
+  once the phone has uploaded it. The daemon downloads it then, and a `media`
+  event swaps it in. The bubble keeps its size, because both are drawn at the
+  size Google reported for the full photo.
 - Files are cached under `~/.cache/gmessagesd/media`, named after their own
-  bytes. Deleting the directory costs one download.
+  bytes. The store remembers which file belongs to which attachment, so a
+  restart downloads nothing again.
+- Deleting the directory, or a file in it, does not start a download: a photo
+  that was downloaded once and is gone reads "Not downloaded" until it is
+  clicked or opened. Nothing caps the directory's size. It is cleared by hand.
+- A HEIC photo, which is what an iPhone sends, is converted to JPEG with
+  `heif-convert` beside the original, because Qt cannot decode HEIC. The bubble
+  draws the JPEG, and `o` and `y` use the HEIC. A conversion that fails leaves
+  the HEIC, which the bubble then names rather than drawing an empty box.
+- A failed download logs at warn with the message id, index, mime and error.
+  libgm does not check the HTTP status, so a 404 shows up as "failed to decrypt
+  media", which means Google does not have the file. A failure is held until
+  the daemon restarts and not retried on every read.
+- The daemon answers `media` commands on their own goroutines, so a large
+  download does not hold up the commands behind it.
 - `ctrl+o` opens a path field above the reply box: type a file (`~` works),
-  `enter` sends it, with whatever is in the reply box as its caption. `ctrl+o`
-  again puts it away.
+  `enter` sends it. `ctrl+o` again puts it away.
+- `ctrl+v` sends a picture that is on the clipboard rather than in a file: a
+  screenshot, or an image copied out of a browser. It appears above the box as a
+  thumbnail with an `x` to take it off again. A clipboard holding anything else
+  is pasted as text, the way it always was.
+- A file and words in the box at the same time are two messages, the file first
+  and the words after it, rather than one bubble with the words under the
+  picture as a caption. A reply sends its quote with the file, so the pair reads
+  from the message it answers.
+
+On the wire, a `media` command names the attachment by
+`{conversation, message, index}` and answers with `path` and the whole `media`
+in its new state. A download landing or failing is pushed as
+`{event: "media", account, conversationId, messageId, index, media}` rather
+than as the whole message again. The event is small, so a burst of them is less
+likely to overflow the hub's 64-event buffer, and one that is dropped costs
+nothing lasting: the next read of the thread describes the attachment from the
+store.
+
+A pasted picture is bytes on the clipboard with no file behind them, and Google
+takes an attachment as a path, so it is written to
+`~/.cache/caelestia/messages/` first. Each paste sweeps that directory of
+anything older than a day, which is long enough for a draft left overnight.
 
 ## The pointer
 
@@ -347,24 +508,26 @@ Everything the keys reach, the pointer reaches too.
 | Do this                 | For                                       |
 | ----------------------- | ----------------------------------------- |
 | click a row             | open that thread                          |
-| hover a bubble          | put the message cursor on it              |
-| click a bubble          | the same                                  |
+| click a bubble          | Normal, with the cursor on it             |
+| click the reply box     | Insert                                    |
+| hover a bubble          | shows the react button, nothing else      |
 | the button beside it    | react to it                               |
 | click a reaction chip   | send that reaction, or take your own back |
 | the arrow in the header | back to the thread list                   |
 | the `?` in the header   | the sheet of keys                         |
 | wheel                   | scroll the list or the thread             |
 
+Hover never moves the cursor. It used to, and the reply box growing with a long
+draft slid the list up under a pointer that had not moved: a new bubble came up
+under it, took the cursor, and the next letter typed became a command. The wheel
+never moves the cursor either, in either mode.
+
 The reaction button appears beside the bubble under the pointer, and beside the
 one under the message cursor. It sits outside the bubble's column on purpose: a
 button that appeared inside it would change that row's height under the pointer,
 and a list delegate that changes height drags the whole view's geometry with it.
-
-Hovering a bubble is what puts the message cursor on it, so the keys that act on
-a message -- `a`, `y`, `o`, `e` -- act on whichever one the pointer is over.
-Typing takes the cursor off again, and only the pointer arriving on a bubble
-puts it back, so a letter typed with the pointer sitting still goes into the
-reply box.
+Reacting from the button opens the picker over whichever mode is up and leaves
+the cursor where it was.
 
 Deleting stays on the keyboard (`dd`), because it reaches the phone and cannot
 be undone.
@@ -445,9 +608,13 @@ CAELESTIA_LIB_DIR="$HOME/shell/build/lib" \
 ```
 
 Its canned data covers the awkward cases on purpose: a thread named after a
-phone number, a group, a read-only thread, an unread thread, a message long
-enough to wrap, a snippet with newlines in it, a photo already downloaded, a
-photo that is not, a video, a file, reactions including one of this account's
+phone number, a group with its own picture, one drawn as a pile of three of its
+people and one as a pile of two, a read-only thread, an unread thread, a message
+long enough to wrap, a snippet with newlines in it, an attachment in every
+state (a thumbnail whose full image lands after `MOCK_FULL_IMAGE_SECONDS`,
+3 by default; one Google has not sent; one cleared from the cache; one that
+failed; a HEIC drawn from its JPEG; a file Qt cannot decode), a video, a file,
+reactions including one of this account's
 own, a failed send, photos that arrive after the list, and a thread whose
 messages fail to load. It logs every command it is asked for on stderr, which
 the panel forwards to its own log, so a key that appears to do nothing can be
@@ -458,7 +625,8 @@ The panel takes the keyboard, so `wtype` drives it and `grim` reads the result:
 ```sh
 qs -p ~/shell ipc call drawers toggle messages
 wtype -k Return                 # open the thread under the cursor
-wtype -M ctrl -k b -m ctrl      # back to the list
+wtype -k Escape -k q            # Normal, then back to the list
+wtype -M shift g -m shift       # G: wtype sends no shift for a bare "G"
 grim -o DP-7 /tmp/panel.png
 ```
 
@@ -551,8 +719,10 @@ the three patches (grep for `LOCAL PATCH`), update `UPSTREAM-VERSION`, rebuild.
   client does.
 - Google allows one Messages-web session at a time, so running this signs out
   `messages.google.com/web` in the browser, and opening it there signs this out.
-- Sending a file is by typing its path (`ctrl+o`); there is no file picker and
-  no drag and drop.
+- Sending a file is by typing its path (`ctrl+o`), or by pasting a picture
+  (`ctrl+v`); there is no file picker and no drag and drop.
+- One file per message, whichever way it was attached, because that is what the
+  send carries.
 - A reaction outside Google's eleven goes out as a custom reaction, which an SMS
   thread refuses. Nothing here can tell in advance; Google's answer arrives in
   the header line.

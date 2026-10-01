@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"path/filepath"
@@ -25,6 +26,16 @@ type fakeBackend struct {
 	sentReplyTo   string
 	mediaPath     string
 	mediaErr      error
+	// mediaAsked is the last media command as "<message> <index>", and
+	// mediaGate, when set, holds every media command until it is closed.
+	mediaAsked string
+	mediaGate  chan struct{}
+	// more and problem are what a messages command answers with, and
+	// messagesBefore and messagesCached what the last one asked.
+	more           bool
+	problem        string
+	messagesBefore *Cursor
+	messagesCached bool
 	// reacted records the last react command as
 	// "<message> <emoji> add" or "<message> <emoji> remove".
 	reacted string
@@ -51,8 +62,9 @@ func (f *fakeBackend) RefreshConversations(ctx context.Context, count int) ([]Co
 	return f.conversations, nil
 }
 
-func (f *fakeBackend) Messages(ctx context.Context, conversationID string, count int) ([]Message, error) {
-	return f.messages, nil
+func (f *fakeBackend) Messages(ctx context.Context, conversationID string, count int, before *Cursor, cached bool) (MessagePage, error) {
+	f.messagesBefore, f.messagesCached = before, cached
+	return MessagePage{Messages: f.messages, More: f.more, Problem: f.problem}, nil
 }
 
 func (f *fakeBackend) Send(ctx context.Context, message Outgoing) (string, error) {
@@ -76,8 +88,15 @@ func (f *fakeBackend) DeleteMessage(ctx context.Context, messageID string) error
 	return nil
 }
 
-func (f *fakeBackend) FetchMedia(ctx context.Context, mediaID string) (string, error) {
-	return f.mediaPath, f.mediaErr
+func (f *fakeBackend) FetchMedia(ctx context.Context, conversationID, messageID string, index int) (Media, error) {
+	if f.mediaGate != nil {
+		<-f.mediaGate
+	}
+	f.mediaAsked = fmt.Sprintf("%s %d", messageID, index)
+	if f.mediaErr != nil {
+		return Media{}, f.mediaErr
+	}
+	return Media{State: "ready", Path: f.mediaPath, Kind: "image"}, nil
 }
 
 func (f *fakeBackend) Reauth(ctx context.Context) error {
@@ -360,18 +379,43 @@ func TestServerDeletesAMessage(t *testing.T) {
 func TestServerAnswersMediaWithAPath(t *testing.T) {
 	bridge := &fakeBackend{mediaPath: "/tmp/media/abc.jpg"}
 	lines, conn, _ := startTestServer(t, bridge)
-	request(t, conn, Request{ID: 1, Cmd: "media", Media: "media-1"})
+	request(t, conn, Request{ID: 1, Cmd: "media", Conversation: "c1", Message: "msg-1", Index: 1})
 
 	resp := readResponse(t, lines, 1)
 	if !resp.OK || resp.Path != "/tmp/media/abc.jpg" {
 		t.Fatalf("got %+v", resp)
+	}
+	if resp.Media == nil || resp.Media.State != "ready" {
+		t.Errorf("media: got %+v, want the attachment in its new state", resp.Media)
+	}
+	if bridge.mediaAsked != "msg-1 1" {
+		t.Errorf("asked for %q, want the attachment by message and index", bridge.mediaAsked)
+	}
+}
+
+// A download takes as long as the file is large, so the commands behind it
+// must not wait for it.
+func TestServerAnswersOtherCommandsWhileMediaDownloads(t *testing.T) {
+	bridge := &fakeBackend{mediaPath: "/tmp/media/abc.jpg", mediaGate: make(chan struct{})}
+	lines, conn, _ := startTestServer(t, bridge)
+	// A media command answered serially would hold the status back for good.
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	request(t, conn, Request{ID: 1, Cmd: "media", Message: "msg-1"})
+	request(t, conn, Request{ID: 2, Cmd: "status"})
+
+	if resp := readResponse(t, lines, 2); !resp.OK {
+		t.Fatalf("status: got %+v", resp)
+	}
+	close(bridge.mediaGate)
+	if resp := readResponse(t, lines, 1); !resp.OK {
+		t.Fatalf("media: got %+v", resp)
 	}
 }
 
 func TestServerReportsAFailedMediaFetch(t *testing.T) {
 	bridge := &fakeBackend{mediaErr: errors.New("no key")}
 	lines, conn, _ := startTestServer(t, bridge)
-	request(t, conn, Request{ID: 1, Cmd: "media", Media: "media-1"})
+	request(t, conn, Request{ID: 1, Cmd: "media", Message: "msg-1"})
 
 	resp := readResponse(t, lines, 1)
 	if resp.OK || resp.Error == "" {
@@ -459,5 +503,41 @@ func TestServerRefusesAnAccountItDoesNotHave(t *testing.T) {
 	resp := readResponse(t, lines, 1)
 	if resp.OK || !strings.Contains(resp.Error, accountSecond) {
 		t.Fatalf("got %+v, want it named", resp)
+	}
+}
+
+func TestServerPassesAHistoryReadThrough(t *testing.T) {
+	bridge := &fakeBackend{messages: []Message{{ID: "m1"}}, more: true, problem: "Google said no"}
+	lines, conn, _ := startTestServer(t, bridge)
+	request(t, conn, Request{ID: 1, Cmd: "messages", Conversation: "c1", Before: &Cursor{ID: "m2", Timestamp: 20}})
+
+	resp := readResponse(t, lines, 1)
+	if !resp.OK || len(resp.Messages) != 1 {
+		t.Fatalf("got %+v", resp)
+	}
+	if resp.More == nil || !*resp.More {
+		t.Errorf("more: got %v, want true", resp.More)
+	}
+	if resp.Error != "Google said no" {
+		t.Errorf("error: got %q, want the page's problem alongside the page", resp.Error)
+	}
+	if bridge.messagesBefore == nil || bridge.messagesBefore.ID != "m2" || bridge.messagesBefore.Timestamp != 20 {
+		t.Errorf("before: got %+v", bridge.messagesBefore)
+	}
+}
+
+// The start of a thread has to say so, so `more` is on the wire even when it
+// is false.
+func TestServerSaysWhenAThreadHasNoMore(t *testing.T) {
+	bridge := &fakeBackend{}
+	lines, conn, _ := startTestServer(t, bridge)
+	request(t, conn, Request{ID: 1, Cmd: "messages", Conversation: "c1", Cached: true})
+
+	resp := readResponse(t, lines, 1)
+	if resp.More == nil || *resp.More {
+		t.Errorf("more: got %v, want false", resp.More)
+	}
+	if !bridge.messagesCached {
+		t.Error("the cached flag did not reach the backend")
 	}
 }

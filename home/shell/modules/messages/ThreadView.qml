@@ -10,10 +10,15 @@ import qs.services
 
 // One thread's messages, oldest at the top, newest in view.
 //
-// The reply box below has the keyboard, so this view is scrolled by the panel
-// calling in rather than by keys of its own. What the pointer does to a bubble
-// is raised back to the panel for the same reason: the panel owns the actions,
-// whichever way they were asked for.
+// Older pages load on their own: whenever the oldest loaded message comes into
+// view, however it got there, the view asks the service for the page above
+// it, and keeps the reader where they were while it goes in.
+//
+// The panel owns the keyboard in both of a thread's modes, so this view is
+// scrolled and walked by the panel calling in rather than by keys of its own.
+// What the pointer does to a bubble is raised back to the panel for the same
+// reason: the panel owns the actions and the mode, whichever way they were
+// asked for.
 VerticalFadeListView {
     id: root
 
@@ -27,14 +32,37 @@ VerticalFadeListView {
     // shape, which the position after the change no longer says.
     property bool pinnedToBottom: true
 
-    // Which message the panel's cursor is on, -1 for none. This view owns it
+    // Whether the message cursor exists, which is whether the thread is in
+    // Normal mode. In Insert no bubble is outlined, whatever is held below.
+    property bool cursorShown: false
+
+    // Which message the panel's cursor is on, "" for none. This view owns it
     // rather than the service, for the same reason the thread list owns its
     // own: which message is under the cursor is a question about what is on
     // screen, and nothing outside the panel has to know the answer.
-    property int selectedIndex: -1
+    //
+    // Held by id rather than by place in the thread: an older page put in
+    // above, or a message deleted further up, moves every place after it, and
+    // a cursor held by place would end up on a different message.
+    property string selectedId: ""
 
-    readonly property var selectedMessage: selectedIndex >= 0 ? (Messages.messages[selectedIndex] ?? null) : null
-    readonly property bool hasSelection: selectedMessage !== null
+    // Where the cursor's message last was, for the one case an id cannot
+    // answer: the message has gone, and the cursor moves to whichever took
+    // its place.
+    property int lastSelectedIndex: -1
+
+    // A `k` on the oldest loaded message, waiting for the page above it to
+    // land so the cursor can step onto the message just above. The id it was
+    // pressed on, "" for none.
+    property string stepUpFrom: ""
+
+    // Where the reader was when an older page started going in: the first
+    // message in view and how far below the top of the view it sat. Shape:
+    // {id, offset}, or null.
+    property var readingPlace: null
+
+    readonly property int selectedIndex: selectedId ? Messages.messages.findIndex(message => message.id === selectedId) : -1
+    readonly property var selectedMessage: cursorShown && selectedIndex >= 0 ? Messages.messages[selectedIndex] : null
 
     // How many messages past the cursor stay in view when it moves, so the
     // one it lands on is never against the edge with nothing after it to read.
@@ -49,6 +77,11 @@ VerticalFadeListView {
     // the message's own place in the thread.
     signal reactRequested(index: int)
     signal reactionClicked(index: int, emoji: string)
+    signal attachmentClicked(index: int, attachment: int)
+
+    // A bubble was clicked. The panel enters Normal mode with the cursor
+    // there; the view does not decide the mode itself.
+    signal messageClicked(index: int)
 
     // Whether the newest message is in view.
     //
@@ -99,36 +132,130 @@ VerticalFadeListView {
             scrollToEnd();
     }
 
-    // Move by screens, the way page keys move any other list. Positive is
-    // towards the newest message, and a fraction is a fraction of a screen.
-    //
-    // The cursor comes along, onto whichever message is now at the edge the
-    // view moved towards. A cursor left behind up the history is what makes
-    // the next move jump the view back to it.
-    function scrollBy(pages: real): void {
+    // Move the view by screens and nothing else, the way the wheel does.
+    // Positive is towards the newest message, and a fraction is a fraction of
+    // a screen. Insert mode scrolls with this, because a cursor that appeared
+    // under a scroll would be a cursor in a mode that has none.
+    function scrollViewBy(pages: real): void {
         contentY = Math.max(nearestScroll(), Math.min(furthestScroll(), contentY + pages * height));
         pinnedToBottom = atEnd();
+    }
+
+    // Move by screens with the cursor along, which is Normal mode's scroll.
+    //
+    // The cursor lands on whichever message is now at the edge the view moved
+    // towards. A cursor left behind up the history is what makes the next
+    // move jump the view back to it.
+    function scrollBy(pages: real): void {
+        scrollViewBy(pages);
         const edge = pages < 0 ? contentY + scrollOffPixels : contentY + height - 1 - scrollOffPixels;
         takeCursorTo(edge, pages < 0 ? 1 : -1);
     }
 
-    // Move the cursor by whole messages. The first move from nothing selected
-    // starts at the newest message, which is the one next to the reply box.
+    // Move the cursor by whole messages. A cursor the wheel left off screen is
+    // brought back on the way: the message it lands on is revealed, and that
+    // message is next to the one it left.
+    //
+    // Up from the oldest loaded message is up into the page above it, which
+    // is loaded first and stepped into when it lands.
     function moveSelection(delta: int): void {
         if (count === 0)
             return;
         if (selectedIndex < 0) {
-            selectMessage(count - 1, 1);
+            selectNewest();
+            return;
+        }
+        if (delta < 0 && selectedIndex === 0 && Messages.hasOlder) {
+            revealMessage(0, 0);
+            stepUpFrom = selectedId;
+            Messages.loadOlder();
             return;
         }
         selectMessage(Math.max(0, Math.min(count - 1, selectedIndex + delta)), delta);
+    }
+
+    // Whether the oldest loaded message is on screen, which is when the page
+    // above it is wanted. An unrealised first message is not on screen.
+    function oldestInView(): bool {
+        const first = itemAtIndex(0);
+        return first !== null && first.y + first.height > contentY;
+    }
+
+    function loadOlderIfAtTop(): void {
+        if (count > 0 && Messages.hasOlder && !Messages.loadingOlder && oldestInView())
+            Messages.loadOlder();
+    }
+
+    // Note the reader's place before an older page goes in above it.
+    //
+    // By message and offset rather than by scroll position, for the reason
+    // atEnd() gives: delegates of varying height move the content's origin as
+    // they are measured, so a position from before the page means nothing
+    // after it.
+    function holdReadingPlace(): void {
+        const index = indexAt(width / 2, contentY + 1);
+        const item = index >= 0 ? itemAtIndex(index) : null;
+        readingPlace = item && Messages.messages[index] ? {
+            id: Messages.messages[index].id,
+            offset: item.y - contentY
+        } : null;
+        // A thread short enough to fit is at its end as well as its top, and
+        // following the end would scroll the reader away from the page they
+        // asked for.
+        pinnedToBottom = false;
+    }
+
+    // Put the reader back where holdReadingPlace() found them, and take a
+    // pending `k` up into the page that has just landed.
+    function restoreReadingPlace(): void {
+        const place = readingPlace;
+        readingPlace = null;
+        if (place) {
+            const index = Messages.messages.findIndex(message => message.id === place.id);
+            if (index >= 0) {
+                forceLayout();
+                positionViewAtIndex(index, ListView.Beginning);
+                const item = itemAtIndex(index);
+                if (item)
+                    contentY = item.y - place.offset;
+            }
+        }
+        pinnedToBottom = atEnd();
+        if (stepUpFrom) {
+            const from = Messages.messages.findIndex(message => message.id === stepUpFrom);
+            stepUpFrom = "";
+            if (from > 0)
+                selectMessage(from - 1, -1);
+        }
+    }
+
+    // The newest message is the one next to the reply box, and where the
+    // cursor starts whenever it has nowhere better to be.
+    //
+    // The view follows the end afterwards whatever `atEnd()` says. A thread
+    // that has just loaded has not measured its delegates yet, and would
+    // otherwise stop following just before the state line or the typing
+    // bubble shortens the view.
+    function selectNewest(): void {
+        if (count === 0)
+            return;
+        selectMessage(count - 1, 1);
+        pinnedToBottom = true;
+    }
+
+    function selectOldest(): void {
+        if (count > 0)
+            selectMessage(0, -1);
     }
 
     // Put the cursor on one message and bring it into view. `towards` is which
     // way the cursor is travelling, and 0 for a message that was clicked,
     // which needs no room made after it: it is already on screen.
     function selectMessage(index: int, towards: int): void {
-        selectedIndex = index;
+        const message = Messages.messages[index];
+        if (!message)
+            return;
+        selectedId = message.id;
         revealMessage(index, towards);
         pinnedToBottom = atEnd();
     }
@@ -148,7 +275,20 @@ VerticalFadeListView {
     }
 
     function clearSelection(): void {
-        selectedIndex = -1;
+        selectedId = "";
+        lastSelectedIndex = -1;
+    }
+
+    // Normal mode always has a message under the cursor, unless the thread is
+    // empty. A thread that opened in Normal before its messages arrived, and a
+    // cursor whose message was deleted, both come through here.
+    function ensureCursor(): void {
+        if (!cursorShown || count === 0 || selectedIndex >= 0)
+            return;
+        if (selectedId && lastSelectedIndex >= 0)
+            selectMessage(Math.min(lastSelectedIndex, count - 1), 0);
+        else
+            selectNewest();
     }
 
     // Put the cursor on the message at a content position, having scrolled
@@ -157,8 +297,8 @@ VerticalFadeListView {
     function takeCursorTo(contentPosition: real, step: int): void {
         for (let probe = 0; probe <= spacing + 1; probe++) {
             const index = indexAt(width / 2, contentPosition + probe * step);
-            if (index >= 0) {
-                selectedIndex = index;
+            if (index >= 0 && Messages.messages[index]) {
+                selectedId = Messages.messages[index].id;
                 return;
             }
         }
@@ -179,6 +319,11 @@ VerticalFadeListView {
     // A drag or a flick is the other way the view leaves the end.
     onMovementEnded: pinnedToBottom = atEnd()
 
+    // The wheel, a drag, `k`, ctrl+u, ctrl+b and page up all move the view
+    // the same way, so this is where all of them reach the top of what is
+    // loaded.
+    onContentYChanged: Qt.callLater(loadOlderIfAtTop)
+
     // A delegate settling on its height moves the end of the list, and a new
     // message moves it too.
     onContentHeightChanged: Qt.callLater(followEnd)
@@ -189,10 +334,18 @@ VerticalFadeListView {
     onHeightChanged: Qt.callLater(followEnd)
     onCountChanged: {
         Qt.callLater(followEnd);
-        // A deleted message, or a refresh that returned fewer, must not leave
-        // the cursor pointing past the end.
-        if (selectedIndex >= count)
-            selectedIndex = count - 1;
+        Qt.callLater(loadOlderIfAtTop);
+        ensureCursor();
+    }
+
+    onCursorShownChanged: ensureCursor()
+    onSelectedIndexChanged: {
+        // Deferred: moving the cursor from inside this handler writes the
+        // id that `selectedIndex` is still being worked out from.
+        if (selectedIndex >= 0)
+            lastSelectedIndex = selectedIndex;
+        else if (selectedId)
+            Qt.callLater(ensureCursor);
     }
 
     Component.onCompleted: scrollToEnd()
@@ -204,21 +357,57 @@ VerticalFadeListView {
         width: root.width
 
         message: modelData
-        selected: index === root.selectedIndex
+        selected: root.cursorShown && modelData.id === root.selectedId
 
-        // The pointer addresses a message by being over it, the way the
-        // keyboard addresses one with the cursor: the keys that act on a
-        // message act on whichever one the pointer is on. Only the arrival
-        // counts, so a letter typed with the pointer sitting still takes the
-        // cursor off and stays off.
-        onHoveredChanged: {
-            if (hovered)
-                root.selectMessage(index, 0);
-        }
-
-        onClicked: root.selectMessage(index, 0)
+        // Hover moves nothing. The reply box growing with a long draft slides
+        // the list under a pointer that has not moved, and a cursor that
+        // followed hover would land on whichever bubble came up under it.
+        onClicked: root.messageClicked(index)
         onReactRequested: root.reactRequested(index)
         onReactionClicked: emoji => root.reactionClicked(index, emoji)
+        onAttachmentClicked: attachment => root.attachmentClicked(index, attachment)
+    }
+
+    // An older page going in, or the first paint giving way to Google's
+    // newest page, either of which may be what makes the top of a short
+    // thread want loading.
+    Connections {
+        function onOlderPageLanding(): void {
+            root.holdReadingPlace();
+        }
+
+        function onOlderPageLanded(): void {
+            root.restoreReadingPlace();
+        }
+
+        function onLoadingOlderChanged(): void {
+            // A page that failed never lands, and leaves nothing to step
+            // into.
+            if (!Messages.loadingOlder)
+                root.stepUpFrom = "";
+            Qt.callLater(root.loadOlderIfAtTop);
+        }
+
+        function onHasOlderChanged(): void {
+            Qt.callLater(root.loadOlderIfAtTop);
+        }
+
+        target: Messages
+    }
+
+    Loader {
+        // A Flickable puts declared children inside the part that scrolls, so
+        // the indicator has to name the view as its parent to stay put.
+        parent: root
+        anchors.top: parent.top
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.topMargin: Tokens.padding.small
+
+        active: Messages.loadingOlder
+
+        sourceComponent: LoadingIndicator {
+            implicitSize: Tokens.sizes.dashboard.logoSize
+        }
     }
 
     Loader {

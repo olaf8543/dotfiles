@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
+	"time"
 
 	"github.com/rs/zerolog"
 
@@ -22,26 +24,55 @@ import (
 // path -- the same shape as a contact photo, and for the same reason: base64
 // in the JSON would put a whole photo in every message line the panel reads.
 //
-// An image is downloaded as its thread is read, because the panel draws it in
-// the bubble. Anything else waits for a media command, because the panel needs
-// the file only when someone opens it.
+// An image is downloaded as its thread is read, and as it is pushed, because
+// the panel draws it in the bubble. Anything else waits for a media command,
+// because the panel needs the file only when someone opens it.
+//
+// Google does not always send the file's own id. A photo can arrive with only
+// a thumbnail id, with its bytes inline, or with nothing yet, and the full id
+// comes later as an update to the same message. So the daemon follows the
+// mautrix bridge (convertGoogleMedia in handlegmessages.go): the full file if
+// it has an id, else the thumbnail and a request for the full size, else the
+// inline bytes, else nothing until the update arrives.
+//
+// What is needed to fetch an attachment, and where its files went, live in
+// the store's attachments table, so a restart loses neither.
 
 // maxAutoDownloadBytes caps what is fetched without being asked for. A larger
 // image is left to the media command, i.e. to someone opening it.
 const maxAutoDownloadBytes = 25 << 20
 
-// mediaStore is the on-disk attachment cache. Every method is safe to call
-// from any goroutine.
+// fullSizeRequestTimeout bounds asking the phone for a thumbnail's full image.
+// The image itself arrives later as a message update, not as the answer.
+const fullSizeRequestTimeout = time.Minute
+
+// heicConvertTimeout bounds one HEIC to JPEG conversion.
+const heicConvertTimeout = time.Minute
+
+// errNotSentYet is an attachment Google has sent nothing to fetch it with.
+var errNotSentYet = errors.New("Google has not sent this attachment yet")
+
+// mediaDownloader is the slice of libgm that fetching attachments needs, so
+// the fetching can be tested without a phone.
+type mediaDownloader interface {
+	DownloadMedia(mediaID string, decryptionKey []byte) ([]byte, error)
+	GetFullSizeImage(ctx context.Context, messageID, actionMessageID string) (*gmproto.GetFullSizeImageResponse, error)
+}
+
+// attachmentKey names one attachment: its message, and its place among that
+// message's attachments.
+type attachmentKey struct {
+	messageID string
+	index     int
+}
+
+// mediaStore is the on-disk attachment cache. It only writes files: which
+// file belongs to which attachment is the store's to remember.
 type mediaStore struct {
 	// dir is "" when the cache directory could not be created, which turns
 	// storing into a no-op and leaves attachments with no file to open.
 	dir string
 	log zerolog.Logger
-
-	mu sync.RWMutex
-	// paths maps Google's media id to its cached file. Shape:
-	// {"1a2b3c" => "/home/oh/.cache/gmessagesd/media/3f2a1b0c9d8e7f60.jpg"}.
-	paths map[string]string
 }
 
 func newMediaStore(log zerolog.Logger) *mediaStore {
@@ -49,14 +80,7 @@ func newMediaStore(log zerolog.Logger) *mediaStore {
 	if err != nil {
 		log.Err(err).Msg("No media cache; attachments will not be openable")
 	}
-	return &mediaStore{dir: dir, log: log, paths: make(map[string]string)}
-}
-
-// Path is the cached file for an attachment, "" for one not downloaded yet.
-func (s *mediaStore) Path(mediaID string) string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.paths[mediaID]
+	return &mediaStore{dir: dir, log: log}
 }
 
 // Store writes an attachment and returns its path, "" when there was nothing
@@ -70,10 +94,51 @@ func (s *mediaStore) Store(media Media, data []byte) string {
 		s.log.Err(err).Str("path", path).Msg("Failed to cache an attachment")
 		return ""
 	}
-	s.mu.Lock()
-	s.paths[media.ID] = path
-	s.mu.Unlock()
 	return path
+}
+
+// StoreDrawable writes an attachment and returns the file to draw, and the
+// file as Google sent it when the two differ. Qt cannot decode HEIC, which is
+// what an iPhone sends, so a HEIC image gets a JPEG beside it. A conversion
+// that fails leaves the HEIC as the file to draw, and the panel falls back to
+// naming it.
+func (s *mediaStore) StoreDrawable(media Media, data []byte) (path, original string) {
+	path = s.Store(media, data)
+	if path == "" || !isHEIC(media.Mime, path) {
+		return path, ""
+	}
+	converted, err := convertHEIC(path)
+	if err != nil {
+		s.log.Warn().Err(err).Str("path", path).Msg("Could not convert a HEIC image to JPEG")
+		return path, ""
+	}
+	return converted, path
+}
+
+func isHEIC(mime, path string) bool {
+	switch strings.ToLower(mime) {
+	case "image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence":
+		return true
+	}
+	extension := strings.ToLower(filepath.Ext(path))
+	return extension == ".heic" || extension == ".heif"
+}
+
+// convertHEIC writes a JPEG beside a HEIC file and returns its path. A JPEG
+// already there is the same conversion, since the HEIC is named after its own
+// bytes.
+func convertHEIC(path string) (string, error) {
+	jpeg := strings.TrimSuffix(path, filepath.Ext(path)) + ".jpg"
+	if info, err := os.Stat(jpeg); err == nil && info.Size() > 0 {
+		return jpeg, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), heicConvertTimeout)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "heif-convert", path, jpeg).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("heif-convert: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return jpeg, nil
 }
 
 // mediaFileName names a file after its own bytes, so an attachment that is
@@ -129,6 +194,10 @@ func extensionForContentType(contentType string) string {
 		return ".webp"
 	case "image/bmp", "image/x-ms-bmp":
 		return ".bmp"
+	case "image/heic", "image/heic-sequence":
+		return ".heic"
+	case "image/heif", "image/heif-sequence":
+		return ".heif"
 	case "video/mp4":
 		return ".mp4"
 	case "video/3gpp", "video/3gpp2":
@@ -158,109 +227,370 @@ func extensionForContentType(contentType string) string {
 	}
 }
 
-// FetchMedia downloads one attachment and returns its cached path. An
-// attachment already in the cache is answered without a round trip.
-//
-// libgm's download is not context-aware, so ctx bounds when the work is
-// started rather than how long the transfer may take.
-func (b *Bridge) FetchMedia(ctx context.Context, mediaID string) (string, error) {
-	if path := b.media.Path(mediaID); path != "" {
-		return path, nil
+// attachmentsOf is what the store keeps about each attachment of a message,
+// in the order the message carries them, which is the order messageMedia
+// describes them in.
+func attachmentsOf(msg *gmproto.Message) []attachment {
+	var rows []attachment
+	for _, info := range msg.GetMessageInfo() {
+		content := info.GetMediaContent()
+		if content == nil {
+			continue
+		}
+		rows = append(rows, attachment{
+			MessageID:       msg.GetMessageID(),
+			Index:           len(rows),
+			MediaID:         content.GetMediaID(),
+			DecryptionKey:   content.GetDecryptionKey(),
+			ThumbnailID:     content.GetThumbnailMediaID(),
+			ThumbnailKey:    content.GetThumbnailDecryptionKey(),
+			ActionMessageID: info.GetActionMessageID(),
+			Mime:            content.GetMimeType(),
+		})
 	}
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	content, ok := b.attachmentContent(mediaID)
-	if !ok {
-		return "", fmt.Errorf("no attachment known for media %q", mediaID)
-	}
-	data, err := b.client.DownloadMedia(content.GetMediaID(), content.GetDecryptionKey())
-	if err != nil {
-		return "", fmt.Errorf("download attachment: %w", err)
-	}
-	path := b.media.Store(mediaFromContent(content), data)
-	if path == "" {
-		return "", fmt.Errorf("could not cache attachment %q", mediaID)
-	}
-	return path, nil
+	return rows
 }
 
-// rememberAttachments keeps the messages that carry media, so an attachment
-// the panel asks about later still has a decryption key to be fetched with.
+// inlineData is the bytes a message carries in place of a media id, by the
+// attachment's index. Shape: {0 => []byte{...}}.
+func inlineData(msg *gmproto.Message) map[int][]byte {
+	inline := map[int][]byte{}
+	index := 0
+	for _, info := range msg.GetMessageInfo() {
+		content := info.GetMediaContent()
+		if content == nil {
+			continue
+		}
+		if data := content.GetMediaData(); len(data) > 0 && content.GetMediaID() == "" {
+			inline[index] = data
+		}
+		index++
+	}
+	return inline
+}
+
+// rememberAttachments writes what each message says about its attachments
+// into the store, before anything describes or downloads them.
+//
+// Inline bytes are written out as the file there and then, whatever the kind:
+// they are already in memory, and the message is the only place they are.
 func (b *Bridge) rememberAttachments(msgs []*gmproto.Message) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	var rows []attachment
+	now := time.Now().UnixMilli()
 	for _, msg := range msgs {
-		for _, info := range msg.GetMessageInfo() {
-			if content := info.GetMediaContent(); content != nil {
-				b.attachments[content.GetMediaID()] = content
+		inline := inlineData(msg)
+		described := messageMedia(msg)
+		for _, row := range attachmentsOf(msg) {
+			if data, ok := inline[row.Index]; ok {
+				row.Path, row.OriginalPath = b.media.StoreDrawable(described[row.Index], data)
+				if row.Path != "" {
+					row.DownloadedAt = now
+				}
 			}
+			rows = append(rows, row)
+		}
+	}
+	if err := b.store.PutAttachments(accountGoogle, rows); err != nil {
+		b.log.Err(err).Msg("Could not store attachments")
+	}
+}
+
+// attachmentState is what can be done with one attachment right now. See
+// Media.State for the values.
+//
+// Asked of the disk every time, rather than remembered: a cache the user has
+// cleared is noticed on the next read, and the next read is all a stat costs.
+func attachmentState(row attachment, failed bool) (state, path, original string) {
+	switch {
+	case row.Path != "" && fileExists(row.Path):
+		original = row.OriginalPath
+		if original != "" && !fileExists(original) {
+			original = ""
+		}
+		return "ready", row.Path, original
+	case row.ThumbnailPath != "" && fileExists(row.ThumbnailPath):
+		return "thumbnail", row.ThumbnailPath, ""
+	case row.DownloadedAt != 0:
+		return "notDownloaded", "", ""
+	case !row.fetchable():
+		return "waiting", "", ""
+	case failed:
+		return "failed", "", ""
+	default:
+		return "pending", "", ""
+	}
+}
+
+// fetchable is an attachment Google has sent an id and a key for, full or
+// thumbnail.
+func (row attachment) fetchable() bool {
+	return (row.MediaID != "" && len(row.DecryptionKey) > 0) ||
+		(row.ThumbnailID != "" && len(row.ThumbnailKey) > 0)
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+// withAttachmentFiles fills in each attachment's state and files from the
+// store, for messages about to go out on the wire. One store read for the
+// whole batch.
+func (b *Bridge) withAttachmentFiles(messages []Message) {
+	ids := make([]string, 0, len(messages))
+	for _, message := range messages {
+		if len(message.Media) > 0 {
+			ids = append(ids, message.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	rows, err := b.store.Attachments(accountGoogle, ids)
+	if err != nil {
+		b.log.Err(err).Msg("Could not read stored attachments")
+	}
+	for i := range messages {
+		for index := range messages[i].Media {
+			b.describeFiles(&messages[i].Media[index], messages[i].ID, index, rows[messages[i].ID])
 		}
 	}
 }
 
-func (b *Bridge) attachmentContent(mediaID string) (*gmproto.MediaContent, bool) {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-	content, ok := b.attachments[mediaID]
-	return content, ok
+// describeFiles sets one attachment's state and files. An attachment with no
+// row is one this daemon has never been told how to fetch, and its media id
+// alone does not change that.
+func (b *Bridge) describeFiles(media *Media, messageID string, index int, rows map[int]attachment) {
+	row, ok := rows[index]
+	if !ok {
+		row = attachment{MessageID: messageID, Index: index}
+	}
+	media.State, media.Path, media.Original = attachmentState(row, b.downloadFailed(attachmentKey{messageID, index}))
 }
 
-// fetchImagesInBackground downloads the images a batch of messages carries and
-// republishes the messages that gained a file, the way contact photos arrive.
+// wantedUnprompted is an attachment the panel draws without being opened,
+// small enough to be worth fetching before anyone asks, and fetchable without
+// being asked: never downloaded, or drawn as a thumbnail while the full image
+// waits. One the user cleared from the cache ("notDownloaded") is fetched only
+// when they open it.
+func wantedUnprompted(media Media) bool {
+	if media.Kind != "image" || media.Size > maxAutoDownloadBytes {
+		return false
+	}
+	return media.State == "pending" || (media.State == "thumbnail" && media.ID != "")
+}
+
+// downloadInBackground fetches the images a batch of messages carries, each
+// announced with a media event as it lands.
 //
 // Concurrent because a download is a round trip per attachment and neither a
 // thread fetch nor libgm's event handler may wait on it. Safe because the work
-// only writes cache files and republishes messages, both idempotent: a
-// download that fails leaves the attachment uncached, and the next read of the
-// thread asks for it again.
-func (b *Bridge) fetchImagesInBackground(ctx context.Context, msgs []*gmproto.Message) {
-	if len(msgs) == 0 {
+// only writes cache files and store rows, both idempotent, and FetchMedia lets
+// one download of an attachment run at a time. A failure is skipped until the
+// daemon restarts, rather than retried on every read of the thread.
+func (b *Bridge) downloadInBackground(ctx context.Context, messages []Message) {
+	var wanted []attachmentKey
+	conversations := map[string]string{}
+	for _, message := range messages {
+		for index, media := range message.Media {
+			key := attachmentKey{message.ID, index}
+			if wantedUnprompted(media) && !b.downloadFailed(key) {
+				wanted = append(wanted, key)
+				conversations[message.ID] = message.ConversationID
+			}
+		}
+	}
+	if len(wanted) == 0 {
 		return
 	}
-	go b.downloadImages(context.WithoutCancel(ctx), msgs)
+	ctx = context.WithoutCancel(ctx)
+	go func() {
+		for _, key := range wanted {
+			_, _ = b.FetchMedia(ctx, conversations[key.messageID], key.messageID, key.index)
+		}
+	}()
 }
 
-func (b *Bridge) downloadImages(ctx context.Context, msgs []*gmproto.Message) {
-	for _, msg := range msgs {
-		if b.downloadMessageImages(ctx, msg) {
-			b.publishMessage(msg)
+// FetchMedia downloads one attachment and returns it in its new state. An
+// attachment already on disk is answered without a round trip, and one being
+// downloaded already is waited for rather than downloaded twice.
+//
+// Asking is what fetches an attachment the user cleared from the cache, and
+// what fetches one too large or of the wrong kind to fetch unasked.
+//
+// libgm's download is not context-aware, so ctx bounds when the work is
+// started rather than how long the transfer may take.
+func (b *Bridge) FetchMedia(ctx context.Context, conversationID, messageID string, index int) (Media, error) {
+	key := attachmentKey{messageID, index}
+	done, first := b.claimDownload(key)
+	if !first {
+		<-done
+		return b.describeAttachment(messageID, index)
+	}
+	defer b.releaseDownload(key, done)
+
+	if err := ctx.Err(); err != nil {
+		return Media{}, err
+	}
+	row, found, err := b.store.Attachment(accountGoogle, messageID, index)
+	if err != nil {
+		return Media{}, err
+	}
+	if !found {
+		return Media{}, fmt.Errorf("no attachment %d known on message %q", index, messageID)
+	}
+	if state, _, _ := attachmentState(row, false); state == "ready" {
+		return b.describeAttachment(messageID, index)
+	}
+
+	err = b.download(row)
+	b.setDownloadFailed(key, err)
+	if err != nil {
+		b.log.Warn().Err(err).Str("message", messageID).Int("index", index).Str("mime", row.Mime).
+			Msg("Failed to download an attachment")
+	}
+	media, describeErr := b.describeAttachment(messageID, index)
+	if describeErr == nil {
+		b.publishAttachment(conversationID, messageID, index, media)
+	}
+	if err != nil {
+		return media, fmt.Errorf("download attachment: %w", err)
+	}
+	return media, describeErr
+}
+
+// download fetches the best file Google has sent for an attachment and records
+// it. A thumbnail is what is fetched while the full id is missing, and the
+// full size is asked for on the way.
+func (b *Bridge) download(row attachment) error {
+	described := Media{Mime: row.Mime}
+	switch {
+	case row.MediaID != "" && len(row.DecryptionKey) > 0:
+		data, err := b.downloads.DownloadMedia(row.MediaID, row.DecryptionKey)
+		if err != nil {
+			return err
 		}
+		path, original := b.media.StoreDrawable(described, data)
+		if path == "" {
+			return fmt.Errorf("could not cache the file")
+		}
+		return b.store.PutAttachments(accountGoogle, []attachment{{
+			MessageID: row.MessageID, Index: row.Index,
+			Path: path, OriginalPath: original, DownloadedAt: time.Now().UnixMilli(),
+		}})
+	case row.ThumbnailID != "" && len(row.ThumbnailKey) > 0:
+		if row.ThumbnailPath == "" || !fileExists(row.ThumbnailPath) {
+			data, err := b.downloads.DownloadMedia(row.ThumbnailID, row.ThumbnailKey)
+			if err != nil {
+				return err
+			}
+			path := b.media.Store(described, data)
+			if path == "" {
+				return fmt.Errorf("could not cache the thumbnail")
+			}
+			if err = b.store.PutAttachments(accountGoogle, []attachment{{
+				MessageID: row.MessageID, Index: row.Index, ThumbnailPath: path,
+			}}); err != nil {
+				return err
+			}
+		}
+		b.requestFullSize(row)
+		return nil
+	default:
+		return errNotSentYet
 	}
 }
 
-// downloadMessageImages caches the images one message carries, and reports
-// whether any of them arrived.
-func (b *Bridge) downloadMessageImages(ctx context.Context, msg *gmproto.Message) bool {
-	arrived := false
-	for _, media := range messageMedia(msg) {
-		if !wantedUnprompted(media) || b.media.Path(media.ID) != "" {
-			continue
-		}
-		if _, err := b.FetchMedia(ctx, media.ID); err != nil {
-			b.log.Debug().Err(err).Str("media_id", media.ID).Msg("Failed to download an image")
-			continue
-		}
-		arrived = true
+// requestFullSize asks the phone for the full image behind a thumbnail, once
+// per run. The answer is not the image: the phone uploads it, and Google
+// re-sends the message with a full media id, which the ordinary push path
+// stores and downloads.
+func (b *Bridge) requestFullSize(row attachment) {
+	if row.ActionMessageID == "" {
+		return
 	}
-	return arrived
+	key := attachmentKey{row.MessageID, row.Index}
+	b.mu.Lock()
+	if _, asked := b.fullSizeAsked[key]; asked {
+		b.mu.Unlock()
+		return
+	}
+	b.fullSizeAsked[key] = struct{}{}
+	b.mu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), fullSizeRequestTimeout)
+		defer cancel()
+		if _, err := b.downloads.GetFullSizeImage(ctx, row.MessageID, row.ActionMessageID); err != nil {
+			b.log.Warn().Err(err).Str("message", row.MessageID).Int("index", row.Index).
+				Msg("Could not ask for an image's full size")
+		}
+	}()
 }
 
-// wantedUnprompted is an attachment the panel draws without being opened, and
-// small enough to be worth fetching before anyone asks.
-func wantedUnprompted(media Media) bool {
-	return media.Kind == "image" && media.Size <= maxAutoDownloadBytes
+// describeAttachment is one attachment as the wire carries it, read back from
+// the store.
+func (b *Bridge) describeAttachment(messageID string, index int) (Media, error) {
+	message, found, err := b.store.Message(accountGoogle, messageID)
+	if err != nil {
+		return Media{}, err
+	}
+	if !found || index < 0 || index >= len(message.Media) {
+		return Media{}, fmt.Errorf("no attachment %d known on message %q", index, messageID)
+	}
+	messages := []Message{message}
+	b.withAttachmentFiles(messages)
+	return messages[0].Media[index], nil
 }
 
-// mediaFromContent is the wire form of one attachment, for the paths that hold
-// a MediaContent rather than a whole message.
-func mediaFromContent(content *gmproto.MediaContent) Media {
-	return Media{
-		ID:   content.GetMediaID(),
-		Name: content.GetMediaName(),
-		Kind: mediaKind(content),
-		Mime: content.GetMimeType(),
-		Size: content.GetSize(),
+// publishAttachment tells the panel one attachment changed state.
+func (b *Bridge) publishAttachment(conversationID, messageID string, index int, media Media) {
+	b.hub.Publish(Event{
+		Event:          "media",
+		Account:        accountGoogle,
+		ConversationID: conversationID,
+		MessageID:      messageID,
+		Index:          &index,
+		Attachment:     &media,
+	})
+}
+
+// claimDownload is the first caller's right to download an attachment, and
+// for every later caller the channel that closes when that download ends.
+func (b *Bridge) claimDownload(key attachmentKey) (done chan struct{}, first bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if running, ok := b.downloading[key]; ok {
+		return running, false
+	}
+	done = make(chan struct{})
+	b.downloading[key] = done
+	return done, true
+}
+
+func (b *Bridge) releaseDownload(key attachmentKey, done chan struct{}) {
+	b.mu.Lock()
+	delete(b.downloading, key)
+	b.mu.Unlock()
+	close(done)
+}
+
+// The last download of each attachment that failed. Held in memory only, so a
+// restart tries them all again.
+func (b *Bridge) downloadFailed(key attachmentKey) bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	_, failed := b.failedDownloads[key]
+	return failed
+}
+
+func (b *Bridge) setDownloadFailed(key attachmentKey, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err == nil {
+		delete(b.failedDownloads, key)
+	} else {
+		b.failedDownloads[key] = struct{}{}
 	}
 }
 

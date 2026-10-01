@@ -39,11 +39,14 @@ Singleton {
 
     // Each network's thread list, keyed by account name. Shape:
     // {"google": [{account, id, name, snippet, timestamp, unread, pinned,
-    //   group, readOnly, kind, latestMessageId, avatarPath, avatarColour}]}
+    //   group, readOnly, kind, latestMessageId, avatarPath, avatarColour,
+    //   avatarPeople}]}
     // `timestamp` is milliseconds since the epoch, `kind` is the network's own
     // thread type -- "SMS" or "RCS" on Google -- and
     // `avatarPath` is a cached contact photo that arrives after the list does,
-    // as an updated conversation event.
+    // as an updated conversation event. `avatarPeople` is [{name, avatarPath}]
+    // for a group Google has no picture of, which the panel draws as a pile of
+    // the people in it.
     //
     // Held per account rather than in one list because a thread is keyed by
     // (account, id): nothing stops two networks from naming a thread the same.
@@ -89,14 +92,51 @@ Singleton {
     // `replyTo` is the id of the message this one answers, "" for one that
     // answers nothing. Google sends the id alone, so the quote a bubble draws
     // comes from this list.
-    // `media` is [{id, path, name, kind, mime, width, height, size}], where
-    // `kind` is "image", "video", "audio" or "file" and `path` is "" until the
-    // daemon has the file -- an image arrives with the thread, anything else
-    // when `fetchMedia` asks. `reactions` is [{emoji, count, mine}].
+    // `media` is [{id, state, path, original, name, kind, mime, width, height,
+    // size}], where `kind` is "image", "video", "audio" or "file". `state` is
+    // what the daemon has of the file: "ready", "thumbnail", "pending",
+    // "waiting", "notDownloaded" or "failed" (see Media.State in
+    // ign/gmessagesd/wire.go). `path` is the file to draw, the thumbnail in
+    // state "thumbnail", and "" while there is none; `original` is the file as
+    // Google sent it when `path` is a conversion of it. An image's file comes
+    // with the thread or soon after, as a media event; anything else when
+    // `fetchMedia` asks. `reactions` is [{emoji, count, mine}].
     property var messages: []
+
+    // Media events for the open thread that arrived before the message they
+    // are about, which a download that lands while the thread is still being
+    // read does. Played back once the read lands. Shape: [event].
+    //
+    // Mutated in place: nothing binds to it.
+    property var unplacedMedia: []
 
     // True while the open thread's messages are still being fetched.
     property bool loadingMessages: false
+
+    // True while the open thread shows the store's newest page and Google's
+    // has not landed yet. That first paint is the newest messages the store
+    // holds, gaps and all, so nothing is paged back from it: Google's newest
+    // page replaces it, and paging starts from there.
+    property bool previewing: false
+
+    // True while a page older than the oldest loaded message is on its way.
+    property bool loadingOlder: false
+
+    // Whether the open thread has messages older than the oldest loaded one.
+    // False once a page has reached the start of the thread.
+    property bool hasOlder: false
+
+    // What has been typed into a thread and not sent, keyed by thread id.
+    // Shape: {"7|abc": {text, attachment, replyTo}}.
+    //
+    // Leaving a thread destroys the reply box, and so does closing the panel,
+    // so a half-written message has to be kept somewhere that outlives both.
+    // Here and no further: an unsent text is not worth leaving in a file on
+    // disk, so drafts last as long as the shell runs and no longer.
+    //
+    // Mutated in place rather than reassigned, the way `announcedIds` is:
+    // nothing binds to it, and the reply box reads it as it loads.
+    property var draftsById: ({})
 
     // What the daemon says about each network, keyed by account name. Shape:
     // {"google": {account, paired, connected, phoneResponding, error}}
@@ -180,6 +220,12 @@ Singleton {
     // reconnects republishes the thread it has just read, and none of that is
     // news.
     readonly property int announceWindowMillis: 5 * 60 * 1000
+
+    // Either side of an older page going in above what is loaded, so the
+    // thread view can keep the reader's place: every message below the page
+    // moves down by its height.
+    signal olderPageLanding
+    signal olderPageLanded
 
     // How far an outgoing message has got: "sending", "failed", "delivered",
     // "read", or "" for one that is merely sent and for anything incoming.
@@ -292,6 +338,18 @@ Singleton {
     function mediaLabel(media: var): string {
         const name = media.name || kindLabel(media.kind);
         return media.size ? `${name} · ${sizeLabel(media.size)}` : name;
+    }
+
+    // The same, for the chip a bubble lists an attachment with, which also
+    // says why there is no picture when the reason is not obvious. A photo
+    // Google has not sent is usually named after a number, so it is not
+    // named at all.
+    function attachmentLabel(media: var): string {
+        if (media.state === "waiting")
+            return qsTr("Waiting for attachment");
+        if (media.state === "notDownloaded")
+            return qsTr("%1 · Not downloaded").arg(mediaLabel(media));
+        return mediaLabel(media);
     }
 
     function kindLabel(kind: string): string {
@@ -457,28 +515,180 @@ Singleton {
             refreshing = false;
     }
 
+    // Open a thread: draw the store's newest page at once, then Google's
+    // when it lands. The daemon answers in the order it is asked, so the
+    // store's always comes first.
     function openConversation(id: string): void {
         const asked = account;
         openConversationId = id;
         messages = [];
+        unplacedMedia = [];
         threadFailure = "";
         loadingMessages = true;
+        previewing = true;
+        loadingOlder = false;
+        hasOlder = false;
+        request({
+            cmd: "messages",
+            conversation: id,
+            limit: messageCount,
+            cached: true
+        }, response => {
+            if (!root.stillOpen(asked, id) || !root.previewing || !response.ok)
+                return;
+            // Merged rather than assigned: a message pushed while the read was
+            // on its way is already here.
+            root.messages = root.mergeMessages(root.messages, response.messages ?? []);
+            root.placeEarlyMedia();
+        });
         request({
             cmd: "messages",
             conversation: id,
             limit: messageCount
         }, response => {
-            root.loadingMessages = false;
-            // A reply for a thread the user has already left is stale, and so
-            // is one for a network that is no longer the open one.
-            if (root.openConversationId !== id || root.account !== asked)
+            if (!root.stillOpen(asked, id))
                 return;
-            if (response.ok)
-                root.messages = response.messages ?? [];
-            else
+            root.loadingMessages = false;
+            root.previewing = false;
+            if (!response.ok) {
                 root.threadFailure = response.error;
+                root.hasOlder = root.messages.length > 0;
+                return;
+            }
+            root.applyNewestPage(response.messages ?? [], true);
+            root.hasOlder = response.more ?? false;
         });
         markThreadRead(id);
+    }
+
+    // Whether a reply is for the thread on screen. A reply for a thread the
+    // user has already left is stale, and so is one for a network that is no
+    // longer the open one.
+    function stillOpen(asked: string, id: string): bool {
+        return openConversationId === id && account === asked;
+    }
+
+    // Re-read the open thread's newest page from Google and merge it in, which
+    // is `r` in a thread. Older pages already loaded stay.
+    function refreshThread(): void {
+        const asked = account;
+        const id = openConversationId;
+        if (!id)
+            return;
+        threadFailure = "";
+        beginRefreshing();
+        request({
+            cmd: "messages",
+            conversation: id,
+            limit: messageCount
+        }, response => {
+            root.refreshPending = false;
+            root.settleRefreshing();
+            if (!root.stillOpen(asked, id))
+                return;
+            if (!response.ok) {
+                root.threadFailure = response.error;
+                return;
+            }
+            root.applyNewestPage(response.messages ?? [], false);
+        });
+    }
+
+    // Take Google's newest page into what is loaded, keeping the loaded
+    // messages a run with nothing missing from it.
+    //
+    // A loaded message newer than the page's oldest is kept either way: it
+    // was pushed while the read was out. The older ones are kept only when
+    // the page overlaps what is loaded, which says they join up with it. A
+    // page that does not overlap came after more missed messages than a page
+    // holds, so the old ones are dropped and paged back in from the store and
+    // Google, which knows what is between. `replacing` drops them regardless,
+    // for the first paint, whose older messages may have gaps between them.
+    function applyNewestPage(page: var, replacing: bool): void {
+        placeEarlyMedia();
+        if (page.length === 0) {
+            if (replacing)
+                messages = [];
+            return;
+        }
+        const oldest = page[0];
+        const ids = {};
+        for (const message of page)
+            ids[message.id] = true;
+        const overlaps = !replacing && messages.some(message => ids[message.id]);
+        const kept = messages.filter(message => overlaps || byReadingOrder(message, oldest) > 0);
+        messages = mergeMessages(kept, page);
+        placeEarlyMedia();
+    }
+
+    // Load the page older than the oldest loaded message, which the thread
+    // view asks for whenever the top of what is loaded comes into view.
+    //
+    // A page that fails keeps `hasOlder`, so scrolling up again tries again.
+    // One that comes back short says why in `error` alongside what it has.
+    function loadOlder(): void {
+        if (loadingOlder || !hasOlder || previewing || messages.length === 0 || !openConversationId)
+            return;
+        const asked = account;
+        const id = openConversationId;
+        const oldest = messages[0];
+        loadingOlder = true;
+        request({
+            cmd: "messages",
+            conversation: id,
+            limit: messageCount,
+            before: {
+                id: oldest.id,
+                timestamp: oldest.timestamp
+            }
+        }, response => {
+            if (!root.stillOpen(asked, id))
+                return;
+            if (response.ok) {
+                if (response.error)
+                    root.threadFailure = response.error;
+                root.olderPageLanding();
+                root.messages = root.mergeMessages(root.messages, response.messages ?? []);
+                root.hasOlder = response.more ?? false;
+                root.placeEarlyMedia();
+                root.olderPageLanded();
+            } else {
+                root.threadFailure = response.error;
+            }
+            root.loadingOlder = false;
+        });
+    }
+
+    // Two batches of one thread's messages as one, in reading order. A message
+    // in both is taken from `newer`, except for an attachment `older` has a
+    // file for and `newer` does not. A read describes its attachments as it
+    // is answered, and the download it starts can land, as a media event,
+    // before that answer does.
+    function mergeMessages(older: var, newer: var): var {
+        const byId = {};
+        for (const message of older)
+            byId[message.id] = message;
+        for (const message of newer)
+            byId[message.id] = byId[message.id] ? keepingFiles(byId[message.id], message) : message;
+        return Object.values(byId).sort(byReadingOrder);
+    }
+
+    function keepingFiles(held: var, incoming: var): var {
+        const heldMedia = held.media ?? [];
+        const media = incoming.media ?? [];
+        if (!media.some((item, index) => !item.path && heldMedia[index]?.path))
+            return incoming;
+        return Object.assign({}, incoming, {
+            media: media.map((item, index) => !item.path && heldMedia[index]?.path ? heldMedia[index] : item)
+        });
+    }
+
+    // Oldest first, and by id between two sent in the same millisecond, which
+    // is the order the daemon's store reads them back in.
+    function byReadingOrder(a: var, b: var): int {
+        if (a.timestamp !== b.timestamp)
+            return a.timestamp - b.timestamp;
+        return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
     }
 
     // Show a thread, opening the panel if it is shut. The click target of a
@@ -501,8 +711,42 @@ Singleton {
     function closeConversation(): void {
         openConversationId = "";
         messages = [];
+        unplacedMedia = [];
+        previewing = false;
+        loadingOlder = false;
+        hasOlder = false;
         threadFailure = "";
         loadingMessages = false;
+    }
+
+    // A thread's unsent message, with the shape the reply box reads even for a
+    // thread nothing has been typed into.
+    function draftFor(id: string): var {
+        return draftsById[id] ?? ({
+                text: "",
+                attachment: "",
+                replyTo: ""
+            });
+    }
+
+    // Keep what is in the reply box. `fields` carries only what changed: the
+    // box keeps the text and the file, the panel keeps the message being
+    // answered, and neither has to know the other's half.
+    //
+    // A draft with nothing left in it is dropped rather than stored empty, so
+    // a thread typed into and then cleared is a thread with no draft.
+    function setDraft(id: string, fields: var): void {
+        if (!id)
+            return;
+        const draft = Object.assign(draftFor(id), fields);
+        if (!draft.text && !draft.attachment && !draft.replyTo)
+            delete draftsById[id];
+        else
+            draftsById[id] = draft;
+    }
+
+    function clearDraft(id: string): void {
+        delete draftsById[id];
     }
 
     // Send to the open thread, with a file attached when `attachmentPath` is
@@ -566,39 +810,70 @@ Singleton {
         messages = messages.filter(message => message.id !== messageId);
     }
 
-    // Download an attachment the daemon has not fetched yet, and call `onPath`
-    // with the file. An attachment already downloaded answers at once.
-    function fetchMedia(mediaId: string, onPath: var): void {
-        if (!mediaId)
+    // Download one attachment of a message in the open thread, by its place
+    // among the message's attachments, and call `onPath` with the file to open:
+    // the original for a converted photo, else the file itself. One the daemon
+    // already has answers at once.
+    //
+    // By place rather than by media id, because Google sends some attachments
+    // with no media id yet.
+    function fetchMedia(messageId: string, index: int, onPath: var): void {
+        if (!messageId)
             return;
         threadFailure = "";
         request({
             cmd: "media",
-            media: mediaId
+            conversation: openConversationId,
+            message: messageId,
+            index: index
         }, response => {
             if (!response.ok) {
                 root.threadFailure = response.error;
                 return;
             }
-            root.setMediaPath(mediaId, response.path);
-            if (onPath)
-                onPath(response.path);
+            if (response.media)
+                root.setAttachment(messageId, index, response.media);
+            const file = response.media?.original || response.path;
+            if (onPath && file)
+                onPath(file);
         });
     }
 
-    // Record where an attachment landed, so the bubble holding it paints the
-    // file rather than its name.
-    function setMediaPath(mediaId: string, path: string): void {
-        messages = messages.map(message => {
-            if (!message.media?.some(media => media.id === mediaId))
-                return message;
-            const media = message.media.map(item => item.id === mediaId ? Object.assign({}, item, {
-                    path: path
-                }) : item);
-            return Object.assign({}, message, {
-                media: media
-            });
+    // One attachment changed state on the daemon: a download landed, failed,
+    // or replaced a thumbnail with the full image.
+    function applyMedia(event: var): void {
+        if ((event.account || "google") !== account || event.conversationId !== openConversationId)
+            return;
+        if (!setAttachment(event.messageId, event.index ?? 0, event.media))
+            unplacedMedia.push(event);
+    }
+
+    function placeEarlyMedia(): void {
+        const early = unplacedMedia;
+        unplacedMedia = [];
+        for (const event of early)
+            setAttachment(event.messageId, event.index ?? 0, event.media);
+    }
+
+    // Replace one attachment of one message, so the bubble holding it repaints
+    // from the new state. Copied and assigned, the way appendMessage does it,
+    // because QML only notices a property that is given a new value. Reports
+    // whether the message was there to change.
+    function setAttachment(messageId: string, index: int, media: var): bool {
+        const at = messages.findIndex(message => message.id === messageId);
+        if (at < 0 || !media)
+            return false;
+        const message = messages[at];
+        const attachments = (message.media ?? []).slice();
+        if (index < 0 || index >= attachments.length)
+            return false;
+        attachments[index] = media;
+        const next = messages.slice();
+        next[at] = Object.assign({}, message, {
+            media: attachments
         });
+        messages = next;
+        return true;
     }
 
     // One message of the open thread by id, or null for one the panel is not
@@ -681,6 +956,8 @@ Singleton {
             appendMessage(event.message);
         } else if (event.event === "typing")
             applyTyping(event.typing);
+        else if (event.event === "media")
+            applyMedia(event);
         else if (event.event === "reload")
             loadAccountConversations(event.account ?? account);
     }
@@ -720,13 +997,19 @@ Singleton {
     function appendMessage(message: var): void {
         if ((message.account || "google") !== account || message.conversationId !== openConversationId)
             return;
+        // Deleted on the phone. Google re-sends the message with this status
+        // and no timestamp, which would draw an empty bubble at the top.
+        if (message.status === "MESSAGE_DELETED") {
+            dropMessage(message.id);
+            return;
+        }
         const existing = messages.findIndex(m => m.id === message.id);
         const next = messages.slice();
         if (existing >= 0)
             next[existing] = message;
         else
             next.push(message);
-        next.sort((a, b) => a.timestamp - b.timestamp);
+        next.sort(byReadingOrder);
         messages = next;
     }
 

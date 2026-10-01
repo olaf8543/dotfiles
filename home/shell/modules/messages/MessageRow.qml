@@ -11,9 +11,9 @@ import qs.services
 // came attached to it, and what anyone reacted with.
 //
 // The pointer clicks the bubble to put the panel's cursor on it, clicks a chip
-// to take that reaction back or send it, and reaches the reaction picker
-// through the button beside the bubble. Each of those is raised to the panel,
-// which owns the actions.
+// to take that reaction back or send it, clicks an attachment's chip to fetch
+// it, and reaches the reaction picker through the button beside the bubble.
+// Each of those is raised to the panel, which owns the actions.
 Item {
     id: root
 
@@ -49,11 +49,25 @@ Item {
     readonly property string sendState: Messages.sendState(message)
     readonly property bool sendFailed: sendState === "failed"
 
-    // The attachment drawn in the bubble: the first image whose file has
-    // arrived. Everything else is listed by name instead, including an image
-    // still being downloaded.
-    readonly property var shownImage: (message.media ?? []).find(media => media.kind === "image" && media.path) ?? null
-    readonly property var namedAttachments: (message.media ?? []).filter(media => media.id !== root.shownImage?.id)
+    // Which attachment is drawn in the bubble: the first image with a file to
+    // draw, which is the full image or, until it lands, Google's thumbnail.
+    // -1 for none. Everything else is listed by name instead, including an
+    // image still being downloaded. By place rather than by media id, which
+    // Google leaves empty on some attachments.
+    readonly property int shownIndex: (message.media ?? []).findIndex(media => media.kind === "image" && media.path && (media.state === "ready" || media.state === "thumbnail"))
+    readonly property var shownImage: shownIndex >= 0 ? message.media[shownIndex] : null
+
+    // A file Qt could not decode, which a HEIC the daemon failed to convert
+    // is. Named like any other attachment rather than drawn as an empty box.
+    readonly property bool imageBroken: photo.status === Image.Error
+    readonly property bool drawsImage: shownImage !== null && !imageBroken
+
+    // Shape: [{media, index}], index being the attachment's place on the
+    // message, which is how the panel asks the daemon for it.
+    readonly property var namedAttachments: (message.media ?? []).map((media, index) => ({
+                media: media,
+                index: index
+            })).filter(item => item.index !== root.shownIndex || root.imageBroken)
 
     readonly property var reactions: message.reactions ?? []
 
@@ -95,11 +109,12 @@ Item {
 
     // The bubble is as wide as its widest line, capped, and every line is then
     // given that width so the timestamp can sit against the far edge of it.
-    readonly property real contentWidth: Math.max(Math.min(text.implicitWidth, maxTextWidth), root.shownImage ? root.imageWidth : 0, attachments.implicitWidth, sender.visible ? sender.implicitWidth : 0, quote.visible ? quote.implicitWidth : 0, footer.implicitWidth)
+    readonly property real contentWidth: Math.max(Math.min(text.implicitWidth, maxTextWidth), root.drawsImage ? root.imageWidth : 0, attachments.implicitWidth, sender.visible ? sender.implicitWidth : 0, quote.visible ? quote.implicitWidth : 0, footer.implicitWidth)
 
     signal clicked
     signal reactRequested
     signal reactionClicked(emoji: string)
+    signal attachmentClicked(index: int)
 
     implicitHeight: stack.implicitHeight
 
@@ -190,9 +205,12 @@ Item {
                 StyledClippingRect {
                     id: picture
 
+                    // At the size Google reported for the full image, thumbnail
+                    // or not, so the bubble keeps its height when the full
+                    // image replaces the thumbnail.
                     implicitWidth: root.imageWidth
                     implicitHeight: root.imageHeight
-                    visible: root.shownImage !== null
+                    visible: root.drawsImage
                     radius: Tokens.rounding.small
                     color: Colours.palette.m3surfaceContainer
 
@@ -226,30 +244,52 @@ Item {
 
                         // One attachment the panel does not draw: a video, a
                         // file, or an image whose download has not landed.
-                        // `o` on the selected message opens it.
-                        Row {
+                        // `o` on the selected message opens it, and a click
+                        // on the chip fetches it.
+                        Item {
                             id: attachment
 
                             required property var modelData
 
-                            spacing: Tokens.spacing.extraSmall
+                            // Google has sent nothing to fetch it with yet, so
+                            // a click would only fail.
+                            readonly property bool fetchable: modelData.media.state !== "waiting"
 
-                            MaterialIcon {
-                                anchors.verticalCenter: parent.verticalCenter
+                            implicitWidth: chipRow.implicitWidth
+                            implicitHeight: chipRow.implicitHeight
 
-                                text: Messages.mediaIcon(attachment.modelData)
-                                fontStyle: Tokens.font.icon.small
-                                color: Colours.palette.m3onSurfaceVariant
+                            // Over the bubble's own, so a click on the chip
+                            // fetches rather than moving the cursor.
+                            MouseArea {
+                                anchors.fill: parent
+
+                                enabled: attachment.fetchable
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.attachmentClicked(attachment.modelData.index)
                             }
 
-                            StyledText {
-                                anchors.verticalCenter: parent.verticalCenter
+                            Row {
+                                id: chipRow
 
-                                width: Math.min(implicitWidth, root.maxTextWidth)
-                                text: Messages.mediaLabel(attachment.modelData)
-                                font: Tokens.font.label.small
-                                color: Colours.palette.m3onSurfaceVariant
-                                elide: Text.ElideRight
+                                spacing: Tokens.spacing.extraSmall
+
+                                MaterialIcon {
+                                    anchors.verticalCenter: parent.verticalCenter
+
+                                    text: attachment.modelData.media.state === "waiting" ? "hourglass_empty" : Messages.mediaIcon(attachment.modelData.media)
+                                    fontStyle: Tokens.font.icon.small
+                                    color: Colours.palette.m3onSurfaceVariant
+                                }
+
+                                StyledText {
+                                    anchors.verticalCenter: parent.verticalCenter
+
+                                    width: Math.min(implicitWidth, root.maxTextWidth)
+                                    text: Messages.attachmentLabel(attachment.modelData.media)
+                                    font: Tokens.font.label.small
+                                    color: Colours.palette.m3onSurfaceVariant
+                                    elide: Text.ElideRight
+                                }
                             }
                         }
                     }
