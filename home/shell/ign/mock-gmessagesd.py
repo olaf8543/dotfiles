@@ -46,10 +46,17 @@ is the state the real daemon reaches whenever the browser rotates its cookies.
 Every command answers with Google's own 401 until a `reauth` arrives, which is
 the panel's retry. MOCK_REAUTH_FAILS makes that retry fail too, for the half of
 the panel that has to say what the user must go and do.
+
+Set MOCK_GOOGLE_SECONDS to how long a read of a thread's newest page takes
+(0.6 by default). A phone that is slow to answer takes the daemon's whole 30
+second timeout, and a store read the panel sends meanwhile must still draw at
+once. Commands are answered the way the daemon answers them: each on a thread
+of its own, except changes, which run in order on one.
 """
 
 import json
 import os
+import queue
 import subprocess
 import sys
 import tempfile
@@ -422,6 +429,9 @@ class Mock:
         # starts in and what a reauth clears.
         self.rejected = bool(os.environ.get("MOCK_REJECT_SESSION"))
         self.lock = threading.Lock()
+        # Held while a thread's messages are built, so two reads of a thread
+        # nobody has opened yet build it once.
+        self.building = threading.Lock()
 
     def write(self, payload):
         with self.lock:
@@ -449,6 +459,10 @@ class Mock:
                 "error": GOOGLE_REJECTION if rejected else ""}
 
     def thread_messages(self, conversation_id, account="google"):
+        with self.building:
+            return self.built_messages(conversation_id, account)
+
+    def built_messages(self, conversation_id, account):
         if conversation_id not in self.messages:
             length = self.history_length(conversation_id)
             if length:
@@ -489,7 +503,7 @@ class Mock:
                     "messages": [messages[index] for index in held]}
         # A real fetch is a round trip through the phone, so it is worth
         # seeing the panel's loading state.
-        time.sleep(0.6)
+        time.sleep(float(os.environ.get("MOCK_GOOGLE_SECONDS", 0.6)))
         self.log(f"google: newest page of {conversation}")
         newest = range(max(0, len(messages) - limit), len(messages))
         stored.update(newest)
@@ -905,6 +919,23 @@ class Mock:
         self.write({"event": "conversation", "conversation": thread})
 
 
+# The commands the daemon runs in the order asked. See isChange in
+# gmessagesd/protocol.go.
+CHANGES = {"send", "react", "delete", "markRead", "reauth"}
+
+
+def answer(mock, request):
+    response = mock.handle(request)
+    if not response.get("ok"):
+        mock.log(f"> refused: {response.get('error')}")
+    mock.write(response)
+
+
+def answer_in_order(mock, changes):
+    while True:
+        answer(mock, changes.get())
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] not in ("serve", "dump"):
         print(f"mock-gmessagesd: unsupported command {sys.argv[1]!r}", file=sys.stderr)
@@ -932,6 +963,8 @@ def main():
                   os.environ.get("MOCK_TYPING_NEVER_STOPS", "") != "",
                   os.environ.get("MOCK_TYPING_UNNAMED", "") != ""),
             daemon=True).start()
+    changes = queue.Queue()
+    threading.Thread(target=answer_in_order, args=(mock, changes), daemon=True).start()
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -941,10 +974,10 @@ def main():
         except json.JSONDecodeError as error:
             mock.write({"id": 0, "ok": False, "error": f"bad request: {error}"})
             continue
-        response = mock.handle(request)
-        if not response.get("ok"):
-            mock.log(f"> refused: {response.get('error')}")
-        mock.write(response)
+        if request.get("cmd") in CHANGES:
+            changes.put(request)
+        else:
+            threading.Thread(target=answer, args=(mock, request), daemon=True).start()
     return 0
 
 

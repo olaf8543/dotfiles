@@ -340,21 +340,29 @@ func runStdioServe(log zerolog.Logger) error {
 	bridge := NewBridge(auth, log, hub, store)
 	defer bridge.Stop()
 
-	if err = bridge.Start(ctx); err != nil {
-		log.Err(err).Msg("Failed to connect; serving anyway so the front end can show the error")
-	}
-	accounts := newAccountSet(bridge)
+	// Connect while the protocol loop below is already answering from the
+	// store. See startingUp.
+	connected := make(chan struct{})
+	accounts := newAccountSet(startingUp{backend: bridge, connected: connected})
+	go func() {
+		err := bridge.Connect()
+		close(connected)
+		// Follow the browser's cookie rotation, which is what keeps the
+		// session from going stale on Google's schedule. Started once the
+		// connect has ended, as it was when the connect came first; safe
+		// because a tick only swaps in a newer set of the same account's
+		// cookies, which is idempotent, and it exits with the context.
+		go bridge.FollowBrowserCookies(ctx)
+		if err != nil {
+			log.Err(err).Msg("Failed to connect; serving anyway so the front end can show the error")
+			return
+		}
+		bridge.Seed(ctx)
+	}()
 
 	// Persist rotated cookies periodically. It exits with the context, and a
 	// missed save only costs a re-login, so errors are logged and dropped.
 	go saveSessionPeriodically(ctx, auth, log)
-
-	// Follow the browser's cookie rotation, which is what keeps the session
-	// from going stale on Google's schedule. Concurrent because the protocol
-	// loop below owns the goroutine it is called on; safe because a tick only
-	// swaps in a newer set of the same account's cookies, which is idempotent,
-	// and it exits with the context.
-	go bridge.FollowBrowserCookies(ctx)
 
 	// Shut down on a signal, which the protocol loop below cannot do for
 	// itself: it is blocked reading stdin, and a cancelled context does not

@@ -168,14 +168,26 @@ func (p *Protocol) pushEvents(ctx context.Context, writes *lockedWriter, events 
 	}
 }
 
-// readRequests answers one command at a time, in the order they arrive,
-// except media: a download can take as long as the file is large, and every
-// command behind it would wait. Each media command is answered on its own
-// goroutine when its download ends. The panel matches answers to commands by
-// id, so the order they come back in does not matter.
+// readRequests answers every command on a goroutine of its own, so nothing
+// waits on what was asked before it. A read of the newest page goes to the
+// phone, which can take the whole requestTimeout to answer, and a store read
+// queued behind it would draw nothing until then. The panel matches answers to
+// commands by id, so the order they come back in does not matter.
+//
+// The exception is a change, which runs in order on one goroutine: two texts
+// sent one after the other must reach the thread in that order, and so must
+// an add and a remove of the same reaction.
 func (p *Protocol) readRequests(ctx context.Context, in io.Reader, writes *lockedWriter) {
-	var downloads sync.WaitGroup
-	defer downloads.Wait()
+	var answering sync.WaitGroup
+	defer answering.Wait()
+
+	changes := make(chan Request, 64)
+	defer close(changes)
+	answering.Go(func() {
+		for req := range changes {
+			_ = writes.WriteJSON(p.answer(ctx, req))
+		}
+	})
 
 	lines := bufio.NewScanner(in)
 	lines.Buffer(make([]byte, 0, 64*1024), maxRequestBytes)
@@ -188,19 +200,42 @@ func (p *Protocol) readRequests(ctx context.Context, in io.Reader, writes *locke
 			_ = writes.WriteJSON(Response{OK: false, Error: fmt.Sprintf("bad request: %v", err)})
 			continue
 		}
-		if req.Cmd == "media" {
-			downloads.Go(func() {
-				_ = writes.WriteJSON(p.handle(ctx, req))
-			})
+		if isChange(req.Cmd) {
+			changes <- req
 			continue
 		}
-		if err := writes.WriteJSON(p.handle(ctx, req)); err != nil {
-			return
-		}
+		answering.Go(func() {
+			_ = writes.WriteJSON(p.answer(ctx, req))
+		})
 	}
 	if err := lines.Err(); err != nil && !errors.Is(err, io.EOF) {
 		p.log.Debug().Err(err).Msg("Front end connection ended")
 	}
+}
+
+// isChange is a command that changes the account rather than reads it, which
+// readRequests runs in the order asked.
+func isChange(cmd string) bool {
+	switch cmd {
+	case "send", "react", "delete", "markRead", "reauth":
+		return true
+	}
+	return false
+}
+
+// slowAnswer is how long a command may take before its answer is logged, so a
+// slow panel can be told apart into a slow phone and a slow daemon.
+const slowAnswer = 2 * time.Second
+
+// answer is handle, timed.
+func (p *Protocol) answer(ctx context.Context, req Request) Response {
+	started := time.Now()
+	resp := p.handle(ctx, req)
+	if took := time.Since(started); took >= slowAnswer {
+		p.log.Info().Str("cmd", req.Cmd).Bool("cached", req.Cached).Bool("ok", resp.OK).
+			Dur("took", took).Msg("Answered a command slowly")
+	}
+	return resp
 }
 
 func (p *Protocol) handle(ctx context.Context, req Request) Response {

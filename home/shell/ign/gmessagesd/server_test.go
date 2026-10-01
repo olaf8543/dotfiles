@@ -10,6 +10,7 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,6 +45,16 @@ type fakeBackend struct {
 	// answers with.
 	reauths   int
 	reauthErr error
+	// googleGate, when set, holds every messages command that goes to Google
+	// until it is closed, the way a phone that is slow to answer does. A
+	// cached read is the store's and does not wait.
+	googleGate chan struct{}
+	// sendGate, when set, holds every send until it is closed, and sentInOrder
+	// is every text sent, in the order the sends ran. Guarded by sentMu,
+	// since sends run on a goroutine of their own.
+	sendGate    chan struct{}
+	sentMu      sync.Mutex
+	sentInOrder []string
 }
 
 func (f *fakeBackend) Name() string  { return accountGoogle }
@@ -63,11 +74,20 @@ func (f *fakeBackend) RefreshConversations(ctx context.Context, count int) ([]Co
 }
 
 func (f *fakeBackend) Messages(ctx context.Context, conversationID string, count int, before *Cursor, cached bool) (MessagePage, error) {
+	if f.googleGate != nil && !cached {
+		<-f.googleGate
+	}
 	f.messagesBefore, f.messagesCached = before, cached
 	return MessagePage{Messages: f.messages, More: f.more, Problem: f.problem}, nil
 }
 
 func (f *fakeBackend) Send(ctx context.Context, message Outgoing) (string, error) {
+	if f.sendGate != nil {
+		<-f.sendGate
+	}
+	f.sentMu.Lock()
+	f.sentInOrder = append(f.sentInOrder, message.Text)
+	f.sentMu.Unlock()
 	f.sentText = message.Text
 	f.sentPath = message.AttachmentPath
 	f.sentReplyTo = message.ReplyTo
@@ -157,6 +177,30 @@ func readResponse(t *testing.T, lines *bufio.Scanner, id int64) Response {
 	}
 	t.Fatalf("no response for id %d: %v", id, lines.Err())
 	return Response{}
+}
+
+// readResponses reads lines until every one of the ids has been answered, in
+// whatever order the answers come.
+func readResponses(t *testing.T, lines *bufio.Scanner, ids ...int64) map[int64]Response {
+	t.Helper()
+	wanted := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	answered := make(map[int64]Response, len(ids))
+	for len(answered) < len(ids) && lines.Scan() {
+		var resp Response
+		if err := json.Unmarshal(lines.Bytes(), &resp); err != nil {
+			t.Fatalf("parse response %q: %v", lines.Text(), err)
+		}
+		if wanted[resp.ID] {
+			answered[resp.ID] = resp
+		}
+	}
+	if len(answered) < len(ids) {
+		t.Fatalf("answered %d of ids %v: %v", len(answered), ids, lines.Err())
+	}
+	return answered
 }
 
 func request(t *testing.T, conn net.Conn, req Request) {
@@ -409,6 +453,63 @@ func TestServerAnswersOtherCommandsWhileMediaDownloads(t *testing.T) {
 	close(bridge.mediaGate)
 	if resp := readResponse(t, lines, 1); !resp.OK {
 		t.Fatalf("media: got %+v", resp)
+	}
+}
+
+// Opening a thread asks the store and Google at once. A phone that takes
+// thirty seconds to answer must not hold back the store's page, nor anything
+// else the panel asks for meanwhile.
+func TestServerAnswersTheStoreWhileGoogleIsSlow(t *testing.T) {
+	bridge := &fakeBackend{messages: []Message{{ID: "m1"}}, googleGate: make(chan struct{})}
+	lines, conn, _ := startTestServer(t, bridge)
+	answer := sync.OnceFunc(func() { close(bridge.googleGate) })
+	// Registered after the server's, so it runs first: a test that fails
+	// holding the gate would otherwise wait on the held command for good.
+	t.Cleanup(answer)
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	request(t, conn, Request{ID: 1, Cmd: "messages", Conversation: "c1"})
+	request(t, conn, Request{ID: 2, Cmd: "messages", Conversation: "c2", Cached: true})
+	request(t, conn, Request{ID: 3, Cmd: "conversations"})
+
+	answered := readResponses(t, lines, 2, 3)
+	if resp := answered[2]; !resp.OK || len(resp.Messages) != 1 {
+		t.Fatalf("cached read: got %+v", resp)
+	}
+	if resp := answered[3]; !resp.OK {
+		t.Fatalf("conversations: got %+v", resp)
+	}
+	answer()
+	if resp := readResponse(t, lines, 1); !resp.OK {
+		t.Fatalf("Google read: got %+v", resp)
+	}
+}
+
+// Two texts sent one after the other arrive in that order, however long the
+// first takes, and reads are answered while they are on their way.
+func TestServerSendsInTheOrderAskedWithoutHoldingReads(t *testing.T) {
+	bridge := &fakeBackend{sendGate: make(chan struct{})}
+	lines, conn, _ := startTestServer(t, bridge)
+	deliver := sync.OnceFunc(func() { close(bridge.sendGate) })
+	t.Cleanup(deliver)
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for i := range 5 {
+		request(t, conn, Request{ID: int64(i + 1), Cmd: "send", Conversation: "c1", Text: fmt.Sprint(i)})
+	}
+	request(t, conn, Request{ID: 6, Cmd: "status"})
+
+	if resp := readResponse(t, lines, 6); !resp.OK {
+		t.Fatalf("status: got %+v", resp)
+	}
+	deliver()
+	for id, resp := range readResponses(t, lines, 1, 2, 3, 4, 5) {
+		if !resp.OK {
+			t.Fatalf("send %d: got %+v", id, resp)
+		}
+	}
+	bridge.sentMu.Lock()
+	defer bridge.sentMu.Unlock()
+	if got := strings.Join(bridge.sentInOrder, " "); got != "0 1 2 3 4" {
+		t.Errorf("sent %q, want the order they were asked in", got)
 	}
 }
 

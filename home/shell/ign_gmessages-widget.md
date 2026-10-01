@@ -217,6 +217,32 @@ On the wire, a `messages` command takes `before: {id, timestamp}` for the page
 older than that message and `cached: true` for the store's newest page alone.
 Every answer carries `more`.
 
+### Nothing waits on the phone it does not need
+
+A read of the newest page goes to the phone. When the phone is slow that read
+takes the whole 30 second `requestTimeout` and then falls back to the store
+(`WRN Answering a thread from the store error="context deadline exceeded"`).
+Until 2026-10-01 the daemon answered commands one at a time, so every command
+behind such a read waited too: the next thread's store page, the list, older
+pages. That was the "everything loads slowly" bug.
+
+- Every command runs on its own goroutine, and the panel matches answers by
+  id. The store page of a thread draws at once, whatever is still out.
+- Changes (`send`, `react`, `delete`, `markRead`, `reauth`) run in order on one
+  goroutine, so two texts sent back to back arrive in that order.
+- `serve` answers before Google is connected (`startingUp` in `starting.go`).
+  The status, the list and `cached: true` reads come from the store at once.
+  Anything that needs Google waits for the connect attempt to end. Once the
+  thread list has been read from Google, the daemon pushes `reload`, and the
+  panel reads the fresh list. Each shell reload restarts the daemon, so this
+  is the wait the user hit most often.
+- A command that takes 2 seconds or more logs at info:
+  `INF Answered a command slowly cmd=messages cached=false ok=true took=30.001s`.
+  A slow `cached=true` line means the daemon is slow. A slow Google read means
+  the phone is.
+- The panel's spinner stays up until Google's page lands, which is still up to
+  30 seconds on a slow phone. The cached page is already drawn under it.
+
 ## Checking it works before touching the shell
 
 ```sh
@@ -494,8 +520,8 @@ daemon ignores them. Each attachment reaches the panel with a `state`:
   libgm does not check the HTTP status, so a 404 shows up as "failed to decrypt
   media", which means Google does not have the file. A failure is held until
   the daemon restarts and not retried on every read.
-- The daemon answers `media` commands on their own goroutines, so a large
-  download does not hold up the commands behind it.
+- The daemon answers every read, `media` included, on its own goroutine, so a
+  large download does not hold up the commands behind it.
 - `ctrl+o` opens a path field above the reply box: type a file (`~` works),
   `enter` sends it. `ctrl+o` again puts it away.
 - `ctrl+v` sends a picture that is on the clipboard rather than in a file: a
@@ -640,6 +666,10 @@ own, a failed send, photos that arrive after the list, and a thread whose
 messages fail to load. It logs every command it is asked for on stderr, which
 the panel forwards to its own log, so a key that appears to do nothing can be
 told apart from a command that was refused.
+
+`MOCK_GOOGLE_SECONDS` sets how long a read of a thread's newest page takes, 0.6
+seconds by default. Set it to 15 to play a slow phone. The mock answers in the
+same lanes as the daemon: each command on its own thread, changes in order.
 
 The panel takes the keyboard, so `wtype` drives it and `grim` reads the result:
 

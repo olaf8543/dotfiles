@@ -115,17 +115,35 @@ func NewBridge(auth *libgm.AuthData, log zerolog.Logger, hub *Hub, store *Store)
 // is not fatal: the long poll may still recover, and the front end shows the
 // error in the status line.
 func (b *Bridge) Start(ctx context.Context) error {
+	if err := b.Connect(); err != nil {
+		return err
+	}
+	b.Seed(ctx)
+	return nil
+}
+
+// Connect is the first half of Start: the connection without the thread list.
+func (b *Bridge) Connect() error {
 	b.loadContactPhotos()
 	if err := b.connectTakingBrowserCookiesIfRejected(); err != nil {
 		b.setStatusError(fmt.Sprintf("connect: %v", err))
 		return fmt.Errorf("connect: %w", err)
 	}
 	b.setConnected(true)
+	return nil
+}
+
+// Seed is the second half of Start: it reads the thread list into the cache,
+// then asks the panel to read it again. A panel that drew the list while the
+// daemon was connecting drew the store's, which is the list as it was when
+// the daemon last ran.
+func (b *Bridge) Seed(ctx context.Context) {
 	if err := b.seedConversations(ctx); err != nil {
 		b.log.Err(err).Msg("Failed to seed conversation list")
 		b.setStatusError(fmt.Sprintf("list conversations: %v", err))
+		return
 	}
-	return nil
+	b.hub.Publish(Event{Event: "reload", Account: accountGoogle})
 }
 
 // seedConversations reads the thread list, and on a session Google rejects
