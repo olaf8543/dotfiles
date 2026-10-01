@@ -522,8 +522,9 @@ Singleton {
     }
 
     // Open a thread: draw the store's newest page at once, then Google's
-    // when it lands. The daemon answers in the order it is asked, so the
-    // store's always comes first.
+    // when it lands. The daemon answers the two at once, so the store's
+    // almost always comes first; one that lands after Google's is dropped,
+    // since `previewing` is down by then.
     function openConversation(id: string): void {
         const asked = account;
         openConversationId = id;

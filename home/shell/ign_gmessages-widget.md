@@ -217,6 +217,17 @@ On the wire, a `messages` command takes `before: {id, timestamp}` for the page
 older than that message and `cached: true` for the store's newest page alone.
 Every answer carries `more`.
 
+### Starting over from Google
+
+`./ign/clear-gmessages-cache.sh`, run from `~/shell`, stops the daemon with
+SIGTERM, so it saves its cookies. Then it removes `messages.db` with its WAL
+files and all of `~/.cache/gmessagesd` (photos and contact photos). It keeps
+`session.json` and `contacts.vcf`, so there is no re-login. The next open of the
+panel starts a daemon that reads the 50 newest threads from Google, and each
+thread's newest page as it is opened. Older history comes back as it is
+scrolled up to. `./ign/clear-gmessages-cache_test.sh` tests it against a fake
+daemon in temporary XDG directories.
+
 ### Nothing waits on the phone it does not need
 
 A read of the newest page goes to the phone. When the phone is slow that read
