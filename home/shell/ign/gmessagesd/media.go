@@ -102,9 +102,16 @@ func (s *mediaStore) Store(media Media, data []byte) string {
 // what an iPhone sends, so a HEIC image gets a JPEG beside it. A conversion
 // that fails leaves the HEIC as the file to draw, and the panel falls back to
 // naming it.
+//
+// Whether to convert is decided by the bytes, not by the declared type. An
+// attachment declared HEIC can hold a JPEG, which heif-convert refuses on
+// every read; that one is written as the .jpg it is and drawn as it stands.
 func (s *mediaStore) StoreDrawable(media Media, data []byte) (path, original string) {
+	if declaredHEIC(media) && !isHEIF(data) {
+		media = asSniffed(media, data)
+	}
 	path = s.Store(media, data)
-	if path == "" || !isHEIC(media.Mime, path) {
+	if path == "" || !isHEIF(data) {
 		return path, ""
 	}
 	converted, err := convertHEIC(path)
@@ -115,13 +122,32 @@ func (s *mediaStore) StoreDrawable(media Media, data []byte) (path, original str
 	return converted, path
 }
 
-func isHEIC(mime, path string) bool {
-	switch strings.ToLower(mime) {
-	case "image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence":
+func declaredHEIC(media Media) bool {
+	if extensionForContentType(media.Mime) == ".heic" || extensionForContentType(media.Mime) == ".heif" {
 		return true
 	}
-	extension := strings.ToLower(filepath.Ext(path))
+	extension := strings.ToLower(filepath.Ext(media.Name))
 	return extension == ".heic" || extension == ".heif"
+}
+
+// asSniffed is an attachment relabelled with the type its bytes have, so the
+// file is named for what it holds.
+func asSniffed(media Media, data []byte) Media {
+	media.Mime = http.DetectContentType(data)
+	media.Name = strings.TrimSuffix(media.Name, filepath.Ext(media.Name))
+	return media
+}
+
+// heifBrands are the ISO base media brands of HEIF stills and sequences.
+var heifBrands = map[string]bool{
+	"heic": true, "heix": true, "hevc": true, "hevx": true, "heim": true,
+	"heis": true, "hevm": true, "hevs": true, "mif1": true, "msf1": true,
+}
+
+// isHEIF reads a file's ftyp box, which a HEIF file opens with: a 4-byte box
+// size, "ftyp", then the 4-byte major brand.
+func isHEIF(data []byte) bool {
+	return len(data) >= 12 && string(data[4:8]) == "ftyp" && heifBrands[string(data[8:12])]
 }
 
 // convertHEIC writes a JPEG beside a HEIC file and returns its path. A JPEG
@@ -251,8 +277,15 @@ func attachmentsOf(msg *gmproto.Message) []attachment {
 	return rows
 }
 
-// inlineData is the bytes a message carries in place of a media id, by the
+// inlineData is the bytes a message carries in place of any id, by the
 // attachment's index. Shape: {0 => []byte{...}}.
+//
+// Only when there is neither a media id nor a thumbnail id, the way the
+// mautrix bridge reads them. Beside a thumbnail id the inline bytes are a
+// preview a few dozen pixels across (48x64 JPEGs under 1 kB, in the store
+// that showed it). Taken as the file, it would be drawn blown up to the
+// photo's size and opened by `o`, and the real thumbnail and full image would
+// never be fetched, because the attachment would already read as ready.
 func inlineData(msg *gmproto.Message) map[int][]byte {
 	inline := map[int][]byte{}
 	index := 0
@@ -261,7 +294,8 @@ func inlineData(msg *gmproto.Message) map[int][]byte {
 		if content == nil {
 			continue
 		}
-		if data := content.GetMediaData(); len(data) > 0 && content.GetMediaID() == "" {
+		hasID := content.GetMediaID() != "" || content.GetThumbnailMediaID() != ""
+		if data := content.GetMediaData(); len(data) > 0 && !hasID {
 			inline[index] = data
 		}
 		index++

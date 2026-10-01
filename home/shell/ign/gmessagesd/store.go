@@ -188,6 +188,10 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = store.forgetPreviewsRecordedAsFiles(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return store, nil
 }
 
@@ -372,7 +376,7 @@ func putMessage(tx *sql.Tx, account string, message Message) error {
 }
 
 const messagesSQL = `
-SELECT id, conversation_id, text, timestamp, outgoing, sender,
+SELECT account, id, conversation_id, text, timestamp, outgoing, sender,
        status, reply_to, media, reactions
 FROM messages WHERE account = ? AND conversation_id = ?
 ORDER BY timestamp DESC, id DESC
@@ -410,7 +414,7 @@ func (s *Store) Message(account, messageID string) (Message, bool, error) {
 	if s == nil {
 		return Message{}, false, nil
 	}
-	rows, err := s.db.Query(`SELECT id, conversation_id, text, timestamp, outgoing, sender,
+	rows, err := s.db.Query(`SELECT account, id, conversation_id, text, timestamp, outgoing, sender,
         status, reply_to, media, reactions
         FROM messages WHERE account = ? AND id = ?`, account, messageID)
 	if err != nil {
@@ -427,7 +431,7 @@ func (s *Store) Message(account, messageID string) (Message, bool, error) {
 func scanMessage(rows *sql.Rows) (Message, error) {
 	var message Message
 	var media, reactions string
-	if err := rows.Scan(&message.ID, &message.ConversationID, &message.Text,
+	if err := rows.Scan(&message.Account, &message.ID, &message.ConversationID, &message.Text,
 		&message.Timestamp, &message.Outgoing, &message.Sender,
 		&message.Status, &message.ReplyTo, &media, &reactions); err != nil {
 		return Message{}, fmt.Errorf("read message row: %w", err)
@@ -505,6 +509,23 @@ func deleteMessage(tx *sql.Tx, account, messageID string) error {
 	}
 	if _, err := tx.Exec(`DELETE FROM attachments WHERE account = ? AND message_id = ?`, account, messageID); err != nil {
 		return fmt.Errorf("delete the attachments of %q: %w", messageID, err)
+	}
+	return nil
+}
+
+// forgetPreviewsRecordedAsFiles clears the file an older daemon recorded for
+// an attachment that has a thumbnail id and no media id. That file can only
+// have been the inline preview (see inlineData), since the full file needs a
+// media id. Clearing it, and the download time with it, puts the attachment
+// back to pending, so the thumbnail is fetched and the full size asked for.
+//
+// The preview files stay in the cache. They are named after their bytes and
+// nothing points at them any more.
+func (s *Store) forgetPreviewsRecordedAsFiles() error {
+	_, err := s.db.Exec(`UPDATE attachments SET path = '', original_path = '', downloaded_at = NULL
+        WHERE media_id = '' AND thumbnail_id != '' AND (path != '' OR downloaded_at IS NOT NULL)`)
+	if err != nil {
+		return fmt.Errorf("forget inline previews recorded as files: %w", err)
 	}
 	return nil
 }
@@ -609,7 +630,7 @@ type historyWalk struct {
 }
 
 const olderMessagesSQL = `
-SELECT id, conversation_id, text, timestamp, outgoing, sender,
+SELECT account, id, conversation_id, text, timestamp, outgoing, sender,
        status, reply_to, media, reactions, gap_before
 FROM messages
 WHERE account = ? AND conversation_id = ? AND (timestamp, id) < (?, ?)
@@ -671,7 +692,7 @@ func scanMessageWithGap(rows *sql.Rows) (Message, bool, error) {
 	var message Message
 	var media, reactions string
 	var gapBefore bool
-	if err := rows.Scan(&message.ID, &message.ConversationID, &message.Text,
+	if err := rows.Scan(&message.Account, &message.ID, &message.ConversationID, &message.Text,
 		&message.Timestamp, &message.Outgoing, &message.Sender,
 		&message.Status, &message.ReplyTo, &media, &reactions, &gapBefore); err != nil {
 		return Message{}, false, fmt.Errorf("read message row: %w", err)

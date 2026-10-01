@@ -142,6 +142,8 @@ Item {
         // in the one place the panel has for saying what is going on.
         if (Messages.threadFailure)
             return Messages.failureLabel(Messages.threadFailure);
+        if (Messages.awaitedOpen)
+            return qsTr("Full image not received yet; opens when it lands");
         // A prompt rather than a hint: the second `d` cannot be undone.
         if (root.deleteArmed)
             return qsTr("d again to delete");
@@ -331,7 +333,7 @@ Item {
         if (event.key === Qt.Key_Y)
             copyMessage(message);
         else if (event.key === Qt.Key_O || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
-            openAttachment(message, 0);
+            Messages.openMedia(message.id, 0);
         else if (event.key === Qt.Key_E)
             reactingToId = message.id;
         else if (event.key === Qt.Key_A)
@@ -391,25 +393,10 @@ Item {
 
     // Copy what the message says, or where its attachment landed for one that
     // says nothing: the file as Google sent it, which for a converted photo is
-    // the HEIC rather than the JPEG drawn from it.
+    // the HEIC rather than the JPEG drawn from it. A thumbnail is not the
+    // file, so a photo whose full image has not landed copies nothing.
     function copyMessage(message: var): void {
-        Quickshell.clipboardText = message.text || (message.media ?? []).map(media => media.original || media.path).filter(path => path).join("\n");
-    }
-
-    // Open one of a message's attachments in whatever handles the file,
-    // downloading it first if the daemon has not needed to yet. The original
-    // of a converted photo, since that is the file Google sent. A thumbnail is
-    // not the file, so one drawn as a thumbnail is asked for too.
-    function openAttachment(message: var, index: int): void {
-        const media = (message.media ?? [])[index];
-        if (!media)
-            return;
-        const file = media.state === "ready" ? (media.original || media.path) : "";
-        if (file) {
-            Quickshell.execDetached(["xdg-open", file]);
-            return;
-        }
-        Messages.fetchMedia(message.id, index, path => Quickshell.execDetached(["xdg-open", path]));
+        Quickshell.clipboardText = message.text || (message.media ?? []).filter(media => media.state === "ready").map(media => media.original || media.path).join("\n");
     }
 
     // A click on an attachment's chip. A photo is fetched and then drawn in
@@ -423,7 +410,7 @@ Item {
         if (media.kind === "image")
             Messages.fetchMedia(message.id, index, null);
         else
-            openAttachment(message, index);
+            Messages.openMedia(message.id, index);
     }
 
     // The first `d` arms, the second deletes.

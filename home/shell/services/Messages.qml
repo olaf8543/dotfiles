@@ -110,6 +110,12 @@ Singleton {
     // Mutated in place: nothing binds to it.
     property var unplacedMedia: []
 
+    // An attachment `o` asked to open while only its thumbnail had come. The
+    // viewer would show the preview blown up, so it opens once the media
+    // event with the full image lands, if the thread is still open. Shape:
+    // {messageId, index}, or null.
+    property var awaitedOpen: null
+
     // True while the open thread's messages are still being fetched.
     property bool loadingMessages: false
 
@@ -523,6 +529,7 @@ Singleton {
         openConversationId = id;
         messages = [];
         unplacedMedia = [];
+        awaitedOpen = null;
         threadFailure = "";
         loadingMessages = true;
         previewing = true;
@@ -664,6 +671,10 @@ Singleton {
     // file for and `newer` does not. A read describes its attachments as it
     // is answered, and the download it starts can land, as a media event,
     // before that answer does.
+    //
+    // A message `newer` has unchanged stays the object `older` held. The
+    // thread view leaves a row alone only when its object is the same one, so
+    // a re-read that changed nothing repaints nothing.
     function mergeMessages(older: var, newer: var): var {
         const byId = {};
         for (const message of older)
@@ -674,6 +685,8 @@ Singleton {
     }
 
     function keepingFiles(held: var, incoming: var): var {
+        if (JSON.stringify(held) === JSON.stringify(incoming))
+            return held;
         const heldMedia = held.media ?? [];
         const media = incoming.media ?? [];
         if (!media.some((item, index) => !item.path && heldMedia[index]?.path))
@@ -712,6 +725,7 @@ Singleton {
         openConversationId = "";
         messages = [];
         unplacedMedia = [];
+        awaitedOpen = null;
         previewing = false;
         loadingOlder = false;
         hasOlder = false;
@@ -811,13 +825,12 @@ Singleton {
     }
 
     // Download one attachment of a message in the open thread, by its place
-    // among the message's attachments, and call `onPath` with the file to open:
-    // the original for a converted photo, else the file itself. One the daemon
-    // already has answers at once.
+    // among the message's attachments, and call `onFetched` with what the
+    // daemon then has of it. One the daemon already has answers at once.
     //
     // By place rather than by media id, because Google sends some attachments
     // with no media id yet.
-    function fetchMedia(messageId: string, index: int, onPath: var): void {
+    function fetchMedia(messageId: string, index: int, onFetched: var): void {
         if (!messageId)
             return;
         threadFailure = "";
@@ -831,12 +844,45 @@ Singleton {
                 root.threadFailure = response.error;
                 return;
             }
-            if (response.media)
-                root.setAttachment(messageId, index, response.media);
-            const file = response.media?.original || response.path;
-            if (onPath && file)
-                onPath(file);
+            if (!response.media)
+                return;
+            root.setAttachment(messageId, index, response.media);
+            if (onFetched)
+                onFetched(response.media);
         });
+    }
+
+    // Open one attachment of a message in the open thread in whatever handles
+    // the file, downloading it first if the daemon has not needed to yet.
+    //
+    // A photo Google has sent only a thumbnail of is not opened yet, because
+    // the thumbnail is a small preview of it. Fetching it is what asks the
+    // phone for the full image, and the photo opens when that lands.
+    function openMedia(messageId: string, index: int): void {
+        const held = (messageById(messageId)?.media ?? [])[index];
+        if (!held)
+            return;
+        awaitedOpen = null;
+        if (held.state === "ready") {
+            openFile(held);
+            return;
+        }
+        fetchMedia(messageId, index, media => {
+            if (media.state === "ready")
+                root.openFile(media);
+            else if (media.state === "thumbnail")
+                root.awaitedOpen = {
+                    messageId: messageId,
+                    index: index
+                };
+        });
+    }
+
+    // The original of a converted photo, since that is the file Google sent.
+    function openFile(media: var): void {
+        const file = media.original || media.path;
+        if (file)
+            Quickshell.execDetached(["xdg-open", file]);
     }
 
     // One attachment changed state on the daemon: a download landed, failed,
@@ -844,8 +890,13 @@ Singleton {
     function applyMedia(event: var): void {
         if ((event.account || "google") !== account || event.conversationId !== openConversationId)
             return;
-        if (!setAttachment(event.messageId, event.index ?? 0, event.media))
+        const index = event.index ?? 0;
+        if (!setAttachment(event.messageId, index, event.media))
             unplacedMedia.push(event);
+        if (awaitedOpen?.messageId === event.messageId && awaitedOpen?.index === index && event.media?.state === "ready") {
+            awaitedOpen = null;
+            openFile(event.media);
+        }
     }
 
     function placeEarlyMedia(): void {

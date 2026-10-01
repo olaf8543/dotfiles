@@ -32,6 +32,13 @@ VerticalFadeListView {
     // shape, which the position after the change no longer says.
     property bool pinnedToBottom: true
 
+    // Whether the view has been put at the newest message since the thread
+    // last had none. The messages are not drawn until it has. A thread's first
+    // page goes in at the top of the list and is moved to the end a moment
+    // later, and a frame drawn in between shows the oldest loaded messages,
+    // which on a busy thread was several frames of the wrong messages.
+    property bool positioned: false
+
     // Whether the message cursor exists, which is whether the thread is in
     // Normal mode. In Insert no bubble is outlined, whatever is held below.
     property bool cursorShown: false
@@ -119,6 +126,7 @@ VerticalFadeListView {
         forceLayout();
         positionViewAtIndex(count - 1, ListView.End);
         pinnedToBottom = true;
+        positioned = true;
     }
 
     // Keep the end in view, once the list has finished changing shape.
@@ -307,14 +315,22 @@ VerticalFadeListView {
     // Diffed into the list rather than assigned to it. The service hands out a
     // new array for every change -- a message, a delivery status, a reaction --
     // and assigning one destroys and rebuilds every delegate, which drops the
-    // view to the top and repaints the whole thread. `ScriptModel` keeps the
-    // delegates whose message did not change.
+    // view to the top and repaints the whole thread.
+    //
+    // Matched by message id. Without a key `ScriptModel` compares rows by
+    // content, so a message whose status or attachment state moved counted as
+    // a different row: its delegate was removed and a new one put in. When
+    // that was every message, as when Google's newest page replaced the
+    // store's, the view dropped to the top for a few frames. Keyed, a changed
+    // message keeps its delegate, which repaints from the new `modelData`.
     model: ScriptModel {
         values: Messages.messages
+        objectProp: "id"
     }
 
     spacing: Tokens.spacing.small
     clip: true
+    contentItem.opacity: positioned ? 1 : 0
 
     // A drag or a flick is the other way the view leaves the end.
     onMovementEnded: pinnedToBottom = atEnd()
@@ -333,6 +349,12 @@ VerticalFadeListView {
     // edge comes up over the newest message.
     onHeightChanged: Qt.callLater(followEnd)
     onCountChanged: {
+        // An empty thread is at its end, so whatever fills it next is put
+        // there, and drawn once it is.
+        if (count === 0) {
+            pinnedToBottom = true;
+            positioned = false;
+        }
         Qt.callLater(followEnd);
         Qt.callLater(loadOlderIfAtTop);
         ensureCursor();

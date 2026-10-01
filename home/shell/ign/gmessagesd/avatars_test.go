@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,6 +20,9 @@ var pngPixel = []byte{
 	0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
 	0x89,
 }
+
+// jpegHeader is the start of a JPEG, which is all content sniffing reads.
+var jpegHeader = []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00}
 
 func newTestAvatarStore(t *testing.T) *avatarStore {
 	t.Helper()
@@ -80,31 +84,35 @@ func TestImageExtensionFallsBackToJPEG(t *testing.T) {
 	}
 }
 
-func TestSubjectOfOneOnOneThread(t *testing.T) {
-	subject, ok := subjectOf(&gmproto.Conversation{
+// onlySubject is the one subject a thread has, for the threads that have one.
+func onlySubject(t *testing.T, conv *gmproto.Conversation) avatarSubject {
+	t.Helper()
+	subjects := subjectsOf(conv)
+	if len(subjects) != 1 {
+		t.Fatalf("got %d subjects, want 1", len(subjects))
+	}
+	return subjects[0]
+}
+
+func TestSubjectsOfOneOnOneThread(t *testing.T) {
+	subject := onlySubject(t, &gmproto.Conversation{
 		Participants: []*gmproto.Participant{
 			{IsMe: true, ID: &gmproto.SmallInfo{ParticipantID: "me"}},
 			{ContactID: "c-1", ID: &gmproto.SmallInfo{ParticipantID: "11|+15550100"}},
 		},
 	})
-	if !ok {
-		t.Fatal("expected a subject")
-	}
 	if subject.Key != "11|+15550100" || subject.Group || !subject.AskRelay {
 		t.Errorf("got %+v", subject)
 	}
 }
 
-func TestSubjectOfUnsavedNumberIsNotAskedOfTheRelay(t *testing.T) {
-	subject, ok := subjectOf(&gmproto.Conversation{
+func TestSubjectsOfUnsavedNumberIsNotAskedOfTheRelay(t *testing.T) {
+	subject := onlySubject(t, &gmproto.Conversation{
 		Participants: []*gmproto.Participant{
 			{IsMe: true},
 			{ID: &gmproto.SmallInfo{ParticipantID: "11|+14125550100", Number: "+14125550100"}},
 		},
 	})
-	if !ok {
-		t.Fatal("the vCard export may still know the number")
-	}
 	if subject.AskRelay {
 		t.Error("a number with no contact has no photo to ask Google for")
 	}
@@ -113,22 +121,101 @@ func TestSubjectOfUnsavedNumberIsNotAskedOfTheRelay(t *testing.T) {
 	}
 }
 
-func TestSubjectOfGroupUsesPictureURL(t *testing.T) {
-	subject, ok := subjectOf(&gmproto.Conversation{
+func TestSubjectsOfGroupUsesPictureURL(t *testing.T) {
+	subject := onlySubject(t, &gmproto.Conversation{
 		IsGroupChat:    true,
 		GroupAvatarURL: "https://example.invalid/group.jpg",
 	})
-	if !ok {
-		t.Fatal("expected a subject")
-	}
 	if !subject.Group || subject.Key != "https://example.invalid/group.jpg" {
 		t.Errorf("got %+v", subject)
 	}
 }
 
-func TestSubjectOfGroupWithoutPicture(t *testing.T) {
-	if _, ok := subjectOf(&gmproto.Conversation{IsGroupChat: true}); ok {
-		t.Error("a group with no picture has no photo to ask for")
+func TestSubjectsOfGroupWithoutPictureAreItsPeople(t *testing.T) {
+	subjects := subjectsOf(groupOf("Ada", "Grace", "Edsger", "Alan"))
+	if len(subjects) != 4 {
+		t.Fatalf("got %d subjects, want one per person", len(subjects))
+	}
+	for index, want := range []string{"Ada", "Grace", "Edsger", "Alan"} {
+		if subjects[index].Name != want {
+			t.Errorf("subject %d: got %q, want %q", index, subjects[index].Name, want)
+		}
+		if subjects[index].Group {
+			t.Errorf("subject %d is a person, not a group picture", index)
+		}
+	}
+}
+
+// The pile is capped, and a monogram in it says less than a face, so the people
+// the cache has a photo for go in it first.
+func TestAvatarPeopleTakesTheFacesFirst(t *testing.T) {
+	store := newTestAvatarStore(t)
+	store.Store("11|+15550104", []byte("a photo of Alan"))
+	bridge := &Bridge{avatars: store}
+
+	people := bridge.AvatarPeople(groupOf("Ada", "Grace", "Edsger", "Alan"))
+	if len(people) != groupFaces {
+		t.Fatalf("got %d faces, want %d", len(people), groupFaces)
+	}
+	if people[0].Name != "Alan" || people[0].AvatarPath == "" {
+		t.Errorf("the one photo goes first: got %+v", people[0])
+	}
+	for _, person := range people[1:] {
+		if person.AvatarPath != "" {
+			t.Errorf("%q has no photo to draw: got %+v", person.Name, person)
+		}
+	}
+}
+
+func TestAvatarPeopleIsNothingForAThreadWithOnePicture(t *testing.T) {
+	bridge := &Bridge{avatars: newTestAvatarStore(t)}
+	if people := bridge.AvatarPeople(groupOf("Ada")); people != nil {
+		t.Errorf("got %+v, want the one person's own photo instead", people)
+	}
+}
+
+// groupOf is a group thread of these people, each a saved contact on their own
+// number, plus this account.
+func groupOf(names ...string) *gmproto.Conversation {
+	conv := &gmproto.Conversation{
+		IsGroupChat:  true,
+		Participants: []*gmproto.Participant{{IsMe: true, ID: &gmproto.SmallInfo{ParticipantID: "me"}}},
+	}
+	for index, name := range names {
+		number := fmt.Sprintf("+1555010%d", index+1)
+		conv.Participants = append(conv.Participants, &gmproto.Participant{
+			FullName:  name,
+			ContactID: fmt.Sprintf("c-%d", index+1),
+			IsVisible: true,
+			ID:        &gmproto.SmallInfo{ParticipantID: "11|" + number, Number: number},
+		})
+	}
+	return conv
+}
+
+// A thread listing the same number twice would otherwise draw that person
+// twice, and name them only once.
+func TestSubjectsOfGroupDropsARepeatedNumber(t *testing.T) {
+	subjects := subjectsOf(&gmproto.Conversation{
+		IsGroupChat: true,
+		Participants: []*gmproto.Participant{
+			{IsMe: true, ID: &gmproto.SmallInfo{ParticipantID: "me"}},
+			{ID: &gmproto.SmallInfo{ParticipantID: "11|+15550101", Number: "+15550101"}},
+			{FullName: "Ada", IsVisible: true, ID: &gmproto.SmallInfo{ParticipantID: "12|+15550101", Number: "+1 555 0101"}},
+			{FullName: "Grace", IsVisible: true, ID: &gmproto.SmallInfo{ParticipantID: "11|+15550102", Number: "+15550102"}},
+		},
+	})
+	if len(subjects) != 2 {
+		t.Fatalf("got %d subjects, want 2", len(subjects))
+	}
+	if subjects[0].Name != "Ada" {
+		t.Errorf("the visible record carries the name: got %q", subjects[0].Name)
+	}
+}
+
+func TestSubjectsOfGroupWithNobodyInIt(t *testing.T) {
+	if subjects := subjectsOf(&gmproto.Conversation{IsGroupChat: true}); subjects != nil {
+		t.Errorf("got %+v, want nothing to draw", subjects)
 	}
 }
 

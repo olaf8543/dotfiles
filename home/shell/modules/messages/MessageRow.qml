@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Effects
 import Quickshell
 import Caelestia.Config
 import qs.components
@@ -56,6 +57,11 @@ Item {
     // Google leaves empty on some attachments.
     readonly property int shownIndex: (message.media ?? []).findIndex(media => media.kind === "image" && media.path && (media.state === "ready" || media.state === "thumbnail"))
     readonly property var shownImage: shownIndex >= 0 ? message.media[shownIndex] : null
+
+    // Whether the drawn file is Google's thumbnail. It is a fraction of the
+    // photo's size and drawn at the photo's, so it is blurred rather than
+    // shown as a blow-up, under a spinner that says the photo is coming.
+    readonly property bool drawsThumbnail: shownImage?.state === "thumbnail"
 
     // A file Qt could not decode, which a HEIC the daemon failed to convert
     // is. Named like any other attachment rather than drawn as an empty box.
@@ -231,6 +237,24 @@ Item {
                         // Bound to the thread's width rather than to this
                         // item's, which this then sizes from.
                         sourceSize.width: Math.round(root.maxTextWidth * ((QsWindow.window as QsWindow)?.devicePixelRatio ?? 1))
+
+                        layer.enabled: root.drawsThumbnail
+                        layer.effect: MultiEffect {
+                            blurEnabled: true
+                            blur: 1
+                            blurMax: 32
+                            autoPaddingEnabled: false
+                        }
+                    }
+
+                    Loader {
+                        anchors.centerIn: parent
+
+                        active: root.drawsThumbnail && root.drawsImage
+
+                        sourceComponent: LoadingIndicator {
+                            implicitSize: Tokens.sizes.dashboard.logoSize
+                        }
                     }
                 }
 

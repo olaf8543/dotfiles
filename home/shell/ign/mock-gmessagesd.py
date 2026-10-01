@@ -168,6 +168,15 @@ SCRIPT = [
         "media": [{"kind": "image", "name": "IMG_0045.jpg", "mime": "image/jpeg", "size": 900_000,
                    "width": 1200, "height": 1600, "photo": "#5a4a8a", "state": "thumbnail"}],
     },
+    # Google sent a thumbnail id and a preview inline, and no full id. The
+    # daemon leaves it pending: fetching it gets the thumbnail and asks the
+    # phone for the full image, which lands MOCK_FULL_IMAGE_SECONDS later.
+    {
+        "text": "thumbnail on request",
+        "media": [{"kind": "image", "name": "IMG_0051.jpg", "mime": "image/jpeg", "size": 800_000,
+                   "width": 1200, "height": 900, "photo": "#4a7a5a", "state": "pending",
+                   "thumbnail_first": True}],
+    },
     # Google has sent nothing to fetch it with yet.
     {
         "text": "",
@@ -517,6 +526,12 @@ class Mock:
                 if media["state"] == "thumbnail":
                     self.set_attachment(message, index, "ready")
 
+    def land_full_image(self, message, index):
+        """The full image behind one fetched thumbnail, after the phone uploads it."""
+        time.sleep(float(os.environ.get("MOCK_FULL_IMAGE_SECONDS", 3)))
+        if message["media"][index]["state"] == "thumbnail":
+            self.set_attachment(message, index, "ready")
+
     def remember_media_specs(self, conversation_id):
         script = SCRIPT * 3
         for index, entry in enumerate(script):
@@ -646,7 +661,15 @@ class Mock:
         # A download is a round trip through the phone, so the panel should be
         # seen coping with one that takes a moment.
         time.sleep(0.8)
-        media = self.set_attachment(message, index, "ready")
+        # A thumbnail is what the daemon has until the phone uploads the full
+        # image, so asking again answers the thumbnail. land_full_images is
+        # the full image arriving.
+        held = message["media"][index]["state"]
+        spec = self.media_specs.get(f"{message_id}-media-{index}", {})
+        if held == "pending" and spec.get("thumbnail_first"):
+            threading.Thread(target=self.land_full_image, args=(message, index), daemon=True).start()
+            held = "thumbnail"
+        media = self.set_attachment(message, index, "thumbnail" if held == "thumbnail" else "ready")
         return {"id": request_id, "ok": True, "path": media["path"], "media": media}
 
     def set_attachment(self, message, index, state):

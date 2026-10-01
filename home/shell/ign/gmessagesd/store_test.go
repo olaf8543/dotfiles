@@ -115,6 +115,38 @@ func TestStoreUpdatesAMessageInPlace(t *testing.T) {
 	}
 }
 
+// A stored message reads back as Google's copy of it does. The panel diffs a
+// thread's messages by content, so a field the store dropped made every
+// message of the store's first paint differ from Google's page that replaced
+// it, and the whole thread was rebuilt and thrown off the end.
+func TestStoreReadsBackTheAccount(t *testing.T) {
+	store := newTestStore(t)
+	sent := Message{Account: "google", ID: "m1", ConversationID: "c1", Text: "hi", Timestamp: 10}
+	later := Message{Account: "google", ID: "m2", ConversationID: "c1", Text: "there", Timestamp: 20}
+	if err := store.PutMessages("google", []Message{sent, later}); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+
+	newest, err := store.Messages("google", "c1", 0)
+	if err != nil || len(newest) != 2 || newest[0].Account != "google" {
+		t.Errorf("newest page: got (%+v, %v), want the account on each", newest, err)
+	}
+	one, _, err := store.Message("google", "m1")
+	if err != nil || one.Account != "google" {
+		t.Errorf("one message: got (%+v, %v), want the account", one, err)
+	}
+	if _, err = store.db.Exec(`UPDATE messages SET gap_before = 0`); err != nil {
+		t.Fatalf("join the two up: %v", err)
+	}
+	walk, err := store.MessagesBefore("google", "c1", Cursor{ID: "m2", Timestamp: 20}, 10)
+	if err != nil {
+		t.Fatalf("walk: %v", err)
+	}
+	if len(walk.Messages) != 1 || walk.Messages[0].Account != "google" {
+		t.Errorf("older page: got %+v, want m1 with its account", walk.Messages)
+	}
+}
+
 func TestStoreReadsMessagesOldestFirst(t *testing.T) {
 	store := newTestStore(t)
 	err := store.PutMessages("google", []Message{
@@ -516,6 +548,41 @@ func TestStoreImportsTheFilesAnOlderDatabaseRecorded(t *testing.T) {
 	got := rows["m1"][1]
 	if got.Path != "/cache/b.jpg" || got.MediaID != "media-2" || got.DownloadedAt == 0 {
 		t.Errorf("got %+v", got)
+	}
+}
+
+// An older daemon wrote the inline preview beside a thumbnail id as if it were
+// the downloaded photo. Reopening forgets it, so the thumbnail and then the
+// full image are fetched.
+func TestStoreForgetsAPreviewRecordedAsTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "messages.db")
+	store, err := OpenStore(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	err = store.PutAttachments("google", []attachment{
+		{MessageID: "m1", ThumbnailID: "thumb-1", ThumbnailKey: []byte{1}, Path: "/cache/preview.jpg", DownloadedAt: 1},
+		{MessageID: "m2", MediaID: "media-2", DecryptionKey: []byte{1}, ThumbnailID: "thumb-2", Path: "/cache/full.jpg", DownloadedAt: 1},
+	})
+	if err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	store.Close()
+
+	store, err = OpenStore(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer store.Close()
+	rows, err := store.Attachments("google", []string{"m1", "m2"})
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if preview := rows["m1"][0]; preview.Path != "" || preview.DownloadedAt != 0 || preview.ThumbnailID != "thumb-1" {
+		t.Errorf("preview row: got %+v, want its file forgotten and its ids kept", preview)
+	}
+	if full := rows["m2"][0]; full.Path != "/cache/full.jpg" || full.DownloadedAt != 1 {
+		t.Errorf("full row: got %+v, want it untouched", full)
 	}
 }
 

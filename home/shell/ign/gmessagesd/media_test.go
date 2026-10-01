@@ -312,6 +312,33 @@ func TestInlineBytesAreWrittenOnArrival(t *testing.T) {
 	}
 }
 
+// Beside a thumbnail id, the bytes a message carries are a preview a few dozen
+// pixels across, not the photo. They must not stand in for the file, or the
+// bubble draws them blown up and nothing ever fetches the real image.
+func TestAnInlinePreviewBesideAThumbnailIdIsNotTheFile(t *testing.T) {
+	downloads := newFakeDownloader(map[string][]byte{"thumb-1": pngPixel})
+	bridge := newMediaBridge(t, downloads)
+	received := receive(bridge, photoMessage(&gmproto.MediaContent{
+		ThumbnailMediaID: "thumb-1", ThumbnailDecryptionKey: []byte{1}, MediaData: jpegHeader,
+	}))
+	if received.Media[0].State != "pending" || received.Media[0].Path != "" {
+		t.Fatalf("got %+v, want pending with no file", received.Media[0])
+	}
+
+	media, err := bridge.FetchMedia(context.Background(), "c1", "m1", 0)
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if media.State != "thumbnail" || downloads.count("thumb-1") != 1 {
+		t.Errorf("got %+v after %d thumbnail downloads, want Google's thumbnail", media, downloads.count("thumb-1"))
+	}
+	select {
+	case <-downloads.fullSize:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the full size was never asked for")
+	}
+}
+
 func TestAFailedDownloadIsReportedAndPublished(t *testing.T) {
 	bridge := newMediaBridge(t, newFakeDownloader(nil))
 	events, unsubscribe := bridge.hub.Subscribe()
@@ -377,6 +404,20 @@ func TestAHEICImageIsDrawnAsJPEG(t *testing.T) {
 	}
 	if filepath.Ext(original) != ".heic" || !fileExists(original) {
 		t.Errorf("original: got %q, want the HEIC kept", original)
+	}
+}
+
+// An iPhone photo can be declared HEIC and still be JPEG bytes. Converting
+// those fails every time, and the file is drawable as it is.
+func TestJPEGBytesDeclaredHEICAreNotConverted(t *testing.T) {
+	store := newTestMediaStore(t)
+
+	path, original := store.StoreDrawable(Media{Name: "IMG_0042.HEIC", Mime: "image/heic"}, jpegHeader)
+	if filepath.Ext(path) != ".jpg" || !fileExists(path) {
+		t.Errorf("drawn: got %q, want the bytes kept as a .jpg", path)
+	}
+	if original != "" {
+		t.Errorf("original: got %q, want none, since nothing was converted", original)
 	}
 }
 

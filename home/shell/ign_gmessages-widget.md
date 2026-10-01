@@ -166,9 +166,19 @@ empty it is not unique. A message update fills in ids and keys that have arrived
 and never takes a path or the download time away. A database from before the
 table carries its recorded file paths over once, on open, as downloaded.
 
+Opening the store also clears the file and download time of any attachment with
+a thumbnail id and no media id. Before 2026-10-01 the daemon stored Google's
+inline preview there as if it were the photo. The full file needs a media id,
+so a path on such a row can only be that preview. Clearing it puts the photo
+back to `pending`, and the next read fetches the thumbnail and asks for the
+full size.
+
 The store is where a thread's history comes from. Opening a thread draws the
 store's newest page at once (`cached: true`), then asks Google for its newest
-page and merges that in. Scrolling up to the oldest loaded message loads the
+page and merges that in. A stored message reads back with every field Google's
+copy has, `account` included. The panel diffs the two pages by content, and one
+field short made every message differ, so the whole thread was rebuilt and
+jumped on every open. Scrolling up to the oldest loaded message loads the
 page above it, which the daemon walks out of the store and fills from Google
 only where it has to. Nothing backfills every thread at startup; a thread is
 paged in as far as someone scrolls.
@@ -442,12 +452,14 @@ downloads it and draws it.
 Google does not always send a photo whole. The daemon follows the mautrix
 bridge's order for each attachment: the full file if it has its id, else the
 thumbnail plus a request to the phone for the full size, else bytes sent inline,
-else nothing yet. Each attachment reaches the panel with a `state`:
+else nothing yet. Inline bytes count only when Google sent neither id. Beside a
+thumbnail id they are a preview about 48x64 pixels and under 1 kB, and the
+daemon ignores them. Each attachment reaches the panel with a `state`:
 
 | State           | Drawn as                                               |
 | --------------- | ------------------------------------------------------ |
 | `ready`         | the photo                                              |
-| `thumbnail`     | the thumbnail, in the full photo's box, until it lands |
+| `thumbnail`     | the thumbnail blurred, under a spinner, in the full photo's box |
 | `pending`       | its name; a photo is being fetched                     |
 | `waiting`       | "Waiting for attachment": Google has sent nothing yet  |
 | `notDownloaded` | its name and "Not downloaded"                          |
@@ -460,6 +472,11 @@ else nothing yet. Each attachment reaches the panel with a `state`:
   once the phone has uploaded it. The daemon downloads it then, and a `media`
   event swaps it in. The bubble keeps its size, because both are drawn at the
   size Google reported for the full photo.
+- `o` or `enter` on a photo still at its thumbnail does not open the thumbnail.
+  It fetches the attachment, which asks the phone for the full size, and the
+  state line reads "Full image not received yet; opens when it lands". The
+  viewer opens by itself when the full image's `media` event arrives, if the
+  thread is still open. `y` copies nothing for a thumbnail, for the same reason.
 - Files are cached under `~/.cache/gmessagesd/media`, named after their own
   bytes. The store remembers which file belongs to which attachment, so a
   restart downloads nothing again.
@@ -470,6 +487,9 @@ else nothing yet. Each attachment reaches the panel with a `state`:
   `heif-convert` beside the original, because Qt cannot decode HEIC. The bubble
   draws the JPEG, and `o` and `y` use the HEIC. A conversion that fails leaves
   the HEIC, which the bubble then names rather than drawing an empty box.
+- Whether a file is HEIC is read from its bytes (an `ftyp` box with a HEIF
+  brand), not from the mime type. An attachment declared `image/heic` can hold
+  JPEG bytes. That one is saved as `.jpg` and drawn as it is.
 - A failed download logs at warn with the message id, index, mime and error.
   libgm does not check the HTTP status, so a 404 shows up as "failed to decrypt
   media", which means Google does not have the file. A failure is held until
@@ -612,7 +632,8 @@ phone number, a group with its own picture, one drawn as a pile of three of its
 people and one as a pile of two, a read-only thread, an unread thread, a message
 long enough to wrap, a snippet with newlines in it, an attachment in every
 state (a thumbnail whose full image lands after `MOCK_FULL_IMAGE_SECONDS`,
-3 by default; one Google has not sent; one cleared from the cache; one that
+3 by default; a pending photo that a fetch turns into a thumbnail, whose full
+image lands the same number of seconds after that; one Google has not sent; one cleared from the cache; one that
 failed; a HEIC drawn from its JPEG; a file Qt cannot decode), a video, a file,
 reactions including one of this account's
 own, a failed send, photos that arrive after the list, and a thread whose
