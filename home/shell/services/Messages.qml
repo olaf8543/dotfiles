@@ -699,9 +699,13 @@ Singleton {
 
     // Oldest first, and by id between two sent in the same millisecond, which
     // is the order the daemon's store reads them back in.
+    //
+    // Answers a sign, never the difference: the `int` return is 32 bits, and
+    // two timestamps more than 2^31 ms (about 25 days) apart overflow it and
+    // flip its sign, putting a thread's newest messages above its oldest.
     function byReadingOrder(a: var, b: var): int {
         if (a.timestamp !== b.timestamp)
-            return a.timestamp - b.timestamp;
+            return a.timestamp < b.timestamp ? -1 : 1;
         return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
     }
 
