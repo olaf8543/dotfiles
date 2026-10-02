@@ -9,3 +9,39 @@
 # nvim, so launching lazygit from a shell behaves the same either way.
 os:
   editPreset: nvim-remote
+
+# C goes to the ocr review below, so copying a commit for cherry-pick moves to
+# Y, which lazygit leaves unbound in the commit panels.
+keybinding:
+  commits:
+    cherryPickCopy: Y
+
+# t on a commit opens that one commit in tuicr. It replaces lazygit's built-in
+# t, revert commit, in these panels. output: terminal hands tuicr the whole
+# screen and brings lazygit back when tuicr quits.
+customCommands:
+  - key: t
+    context: commits
+    description: Review this commit in tuicr
+    command: tuicr -r {{.SelectedCommit.Hash}}~1..{{.SelectedCommit.Hash}}
+    output: terminal
+  - key: t
+    context: subCommits
+    description: Review this commit in tuicr
+    command: tuicr -r {{.SelectedCommit.Hash}}~1..{{.SelectedCommit.Hash}}
+    output: terminal
+
+# C on a commit opens Claude Code in its own Herdr tab, running the ocr plugin's
+# /open-code-review:delegate-review on that commit. output: log returns to
+# lazygit as soon as the tab opens; outside Herdr, ocr-review has no terminal to
+# run Claude in and says so in the command log.
+  - key: C
+    context: commits
+    description: Review this commit with ocr
+    command: ocr-review commit {{.SelectedCommit.Hash}}
+    output: log
+  - key: C
+    context: subCommits
+    description: Review this commit with ocr
+    command: ocr-review commit {{.SelectedCommit.Hash}}
+    output: log
