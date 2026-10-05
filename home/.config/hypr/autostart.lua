@@ -15,3 +15,38 @@ end
 -- bar plus its notification and OSD plugins are turned off (bar-off toggle,
 -- disabledPlugins in ~/.config/omarchy/shell.json).
 o.exec_on_start(os.getenv("HOME") .. "/.local/bin/caelestia-shell-omarchy")
+
+-- EasyEffects as a windowless background service. The shell's equaliser OSD
+-- (services/Equaliser.qml) talks to its socket and does nothing without it.
+-- Opening EasyEffects later attaches to this instance, and closing the window
+-- leaves the service running.
+if o.cmd_present("easyeffects") then
+    o.exec_on_start("easyeffects --service-mode --hide-window")
+end
+
+-- Aquamarine 0.15.0 leaves the kernel CRTC of a removed connector active, so a
+-- DisplayPort output unplugged and plugged back in inside one session comes up
+-- at 0x0 and stays black (hyprwm/aquamarine#386). The watcher notices that and
+-- bounces through a console VT, which releases the CRTC.
+o.exec_on_start(os.getenv("HOME") .. "/.local/bin/omarchy-display-recover watch")
+
+-- Thumb buttons on the Elecom HUGE trackball. xremap grabs event9 only, so
+-- kanata keeps the keyboards and every other pointer is left alone. The three
+-- bindings live in ~/.config/xremap/config.yml, and --watch=config rereads that
+-- file on save, so a rebind needs no restart of anything.
+--
+-- Per-window bindings go in that same YAML, not here. Add a keymap block with
+-- an `application` filter and it beats the global block for matching windows:
+--
+--     - name: Browsers keep back and forward
+--       application:
+--         only: [chromium, firefox]
+--       remap:
+--         BTN_FORWARD: M-Right
+--         BTN_BACK: M-Left
+--
+-- `only` takes the Hyprland window class, which `hyprctl activewindow | grep
+-- class` prints for the focused window. `not:` inverts the filter.
+if o.cmd_present("xremap") then
+    o.exec_on_start([[xremap --device "Getech HUGE TrackBall" --mouse --watch=config,device ~/.config/xremap/config.yml]])
+end
