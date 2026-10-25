@@ -79,7 +79,7 @@ o.bind("SUPER + SHIFT + SEMICOLON", "TempFile", os.getenv("HOME") .. "/dotfiles/
 o.bind("SUPER + ALT + T", "Tag current song",
     "xdg-terminal-exec --app-id=TUI.float -e " .. os.getenv("HOME") .. "/scripts/tagsong")
 o.bind("SUPER + Q", "Quick Question",
-    "xdg-terminal-exec --app-id=TUI.float -e pi --model gpt-5.6-luna")
+    "xdg-terminal-exec --app-id=TUI.float -e pi --model gpt-6-luna")
 
 -- Web apps.
 o.bind("SUPER + SHIFT + G", "Gmail", { webapp = "https://mail.google.com" })
@@ -215,8 +215,8 @@ o.bind("SHIFT + XF86MonBrightnessDown", "Brightness minimum", caelestia_ipc .. "
 -- plugin that is no longer loaded. (Anything started through a login shell,
 -- such as the omarchy idle service, does find the ~/.local/bin shadow.)
 --
--- Replaces "Lock system" and the lid-close handler; the lid case still skips
--- the lock while docked, and still reconciles clamshell state either way.
+-- Replaces "Lock system" and the lid-close handler. The lock is manual only,
+-- so the lid handler just reconciles clamshell state and never locks.
 hl.unbind("SUPER + CTRL + L")
 hl.unbind("switch:on:Lid Switch")
 o.bind("SUPER + CTRL + L", "Lock system", caelestia_lock)

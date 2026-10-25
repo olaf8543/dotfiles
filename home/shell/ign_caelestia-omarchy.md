@@ -974,6 +974,30 @@ client any more.
   script and does nothing. `SUPER+CTRL+L` and the session drawer's lock button
   are the working manual routes.
 
+## Lock is manual only (2026-10-25)
+
+Nothing locks the session on its own any more. The lock comes up only from the
+session drawer's lock button, the omarchy menu's System > Lock and
+SUPER+CTRL+L. Backups of every touched file are in
+~/config-backups/lock-manual-only-20261025-082457.
+
+- Idle: `idle.lock` in `~/.config/omarchy/shell.json` is 2000000 s (23 days),
+  because omarchy's idle service has no "off" value and 0 locks at once. The
+  screensaver at 150 s is unchanged. `~/.local/bin/omarchy-system-lock` is now a
+  no-op that logs to `journalctl --user -t omarchy-system-lock`, in case the
+  timer ever fires.
+- Menu: `system.lock` in `~/.config/omarchy/extensions/omarchy-menu.jsonc`
+  calls `omarchy-caelestia-lock` by absolute path. This also fixes the dead
+  menu entry listed under "Known gaps" above.
+- Lid close: `omarchy-caelestia-lid-close` only reconciles clamshell state.
+- Pre-suspend: `omarchy-sleep-lock.service` is disabled and masked. The
+  `caelestia.conf` drop-in and the `omarchy-caelestia-sleep-*` scripts stay on
+  disk, unused. Undo with `systemctl --user unmask omarchy-sleep-lock.service`
+  then `systemctl --user enable --now omarchy-sleep-lock.service`.
+- logind `Session.Lock` (`loginctl lock-session`): `modules/IdleMonitors.qml`
+  ignores `onLockRequested`. `lockBeforeSleep` stays false and
+  `general.idle.timeouts` stays empty.
+
 ## Lock screen trimmed, session drawer locks (2026-09-11)
 
 - `modules/lock/Center.qml` drops `ProfilePic`. It wanted `~/.face`, which does

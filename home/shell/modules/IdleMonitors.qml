@@ -43,8 +43,10 @@ Scope {
                 root.lock.lock.locked = true;
         }
 
+        // logind's Session.Lock (loginctl lock-session) does not lock here.
+        // The lock screen is manual only: the session drawer, the omarchy menu
+        // and SUPER+CTRL+L call the lock IPC directly.
         function onLockRequested(): void {
-            root.lock.lock.locked = true;
         }
 
         function onUnlockRequested(): void {

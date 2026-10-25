@@ -27,4 +27,10 @@
   // Example: replace the default About action by reusing the same id. Existing
   // fields are kept unless overridden.
   // "about": {"icon":"","label":"About","action":"omarchy-launch-or-focus-tui \"zsh -c 'fastfetch; read -k 1'\""},
+
+  // System > Lock runs caelestia's lock by absolute path. The stock action is a
+  // bare omarchy-system-lock, which the compositor's PATH resolves to omarchy's
+  // own script (dead, its lock plugin is disabled) and a login shell resolves to
+  // the ~/.local/bin shadow (a no-op, so idle cannot lock).
+  "system.lock": {"action":"$HOME/.local/bin/omarchy-caelestia-lock"},
 }
