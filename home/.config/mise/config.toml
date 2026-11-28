@@ -1,6 +1,7 @@
 [tools]
 claude = "latest"
 codex = "latest"
+flutter = "3.19.4"
 gh = "latest"
 go = "latest"
 node = "latest"
