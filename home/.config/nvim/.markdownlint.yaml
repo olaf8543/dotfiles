@@ -1,14 +1,19 @@
-# Fallback markdownlint config used by nvim (see lua/plugins/nvim-lint.lua).
+# Fallback markdownlint config used by nvim (see lua/owen/utils/markdownlint.lua).
 # Only applies when the edited file has no project-local markdownlint config.
-default: true
+#
+# Every style rule is off. markdownlint is almost entirely a layout linter, and
+# how prose gets laid out is not its call: heading levels, duplicate headings,
+# line length, blank lines, list markers, emphasis, bare URLs. All gone.
+#
+# What is left are the five rules that catch a mistake rather than a preference,
+# each one something that renders wrong or points nowhere.
+default: false
 
-# Cosmetic rules that are noisy on prose / generated docs:
-MD013: false # line-length
-MD060: false # table-column-style (pipe spacing)
+MD011: true # reversed link syntax, (text)[url]
+MD042: true # empty link target, [text]()
+MD051: true # link to a heading anchor that does not exist in the file
+MD052: true # reference link with no matching definition
+MD056: true # table row whose cell count does not match the header
 
-# Uncomment any of these if they get annoying too:
-# MD012: false # multiple consecutive blank lines
-# MD024: false # duplicate headings
-# MD033: false # inline HTML
-# MD036: false # emphasis used instead of a heading
-# MD041: false # first line in file should be a top-level heading
+# To bring a style rule back, name it here with `true`. The full list is at
+# https://github.com/DavidAnson/markdownlint/blob/main/doc/Rules.md

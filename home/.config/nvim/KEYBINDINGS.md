@@ -1,106 +1,143 @@
-# Neovim Keybindings
+# Neovim keybindings
 
-## Leader Key: `<leader>` (typically `,`)
+Leader is `<Space>`. The layout is craftzdog's, with my own bindings kept
+wherever I already had one. Pause after any prefix (`<leader>`, `;`, `s`, `g`,
+`[`, `]`, `z`) and which-key lists what comes next.
 
----
+## Editing
 
-### Normal Mode
+| Key                  | Mode | Action                                      |
+| -------------------- | ---- | ------------------------------------------- |
+| `jj`                 | i    | Exit insert mode                            |
+| `<C-a>`              | i    | Append `;` and exit insert mode             |
+| `<C-j>`              | i    | Append `;` and open a new line              |
+| `J`                  | n    | Join lines, cursor stays put                |
+| `<C-d>` / `<C-u>`    | n    | Half-page scroll, cursor centred            |
+| `n` / `N`            | n    | Next / previous match, centred              |
+| `Q`                  | n    | Nothing (Ex mode off)                       |
+| `x`                  | n    | Delete char without yanking                 |
+| `<leader>v`          | x    | Paste over selection without yanking it     |
+| `<leader>d` / `D`    | n, v | Delete without yanking                      |
+| `<leader>c` / `C`    | n, v | Change without yanking                      |
+| `<leader>p` / `P`    | n, v | Paste the last yank (register 0)            |
+| `<leader>y`          | n, v | Yank to system clipboard                    |
+| `<leader>Y`          | n    | Yank line to system clipboard               |
+| `<leader>yf`         | n    | Yank relative path with line number         |
+| `<leader>yp`         | n    | Yank absolute path with line number         |
+| `<leader>cc`         | v    | Copy selection as a fenced Markdown block   |
+| `<leader>.r`         | n    | Replace word under cursor in whole file     |
+| `gce`                | n    | Add a comment at end of line                |
+| `+` / `-`            | n    | Increment / decrement                       |
+| `dw`                 | n    | Delete word backwards                       |
+| `<C-a>`              | n    | Select all                                  |
+| `<C-c>`              | n, i | Color picker                                |
+| `ys` / `ds` / `cs`   | n    | Add / delete / change surround              |
 
-| Keybinding   | Action                                             |
-| ------------ | -------------------------------------------------- |
-| `J`          | Join lines (keep cursor position)                  |
-| `<C-d>`      | Scroll down (center cursor)                        |
-| `<C-u>`      | Scroll up (center cursor)                          |
-| `n`          | Next match (center cursor)                         |
-| `N`          | Previous match (center cursor)                     |
-| `Q`          | Disable Ex mode                                    |
-| `gce`        | Add Comment At End Of Line                         |
-| `<leader>d`  | Delete without yanking                             |
-| `<leader>y`  | Yank to system clipboard                           |
-| `<leader>Y`  | Yank line to system clipboard                      |
-| `<leader>v`  | Paste without yanking deleted text (visual mode)   |
-| `<leader>l`  | _(removed)_                                        |
-| `<leader>ll` | Open Lazy.nvim manager                             |
-| `<leader>lg` | Open Lazygit (root directory)                      |
-| `<leader>lG` | Open Lazygit (cwd)                                 |
-| `<leader>j`  | Pick a buffer (BufferLinePick)                     |
-| `<leader>bd` | Pick and close a buffer (BufferLinePickClose)      |
-| `<leader>e`  | Open yazi file manager at current file             |
-| `<leader>E`  | Open yazi file manager in nvim's working directory |
-| `<leader>fp` | Find plugin file                                   |
-| `<leader>co` | Organize TypeScript imports                        |
-| `<leader>cR` | Rename TypeScript file                             |
-| `<C-c>`      | Open color picker (ccc.nvim)                       |
-| `<C-up>`     | Toggle yazi session                                |
+## Windows, tabs, buffers
 
----
+| Key                     | Action                                    |
+| ----------------------- | ----------------------------------------- |
+| `ss` / `sv`             | Split / vertical split                    |
+| `sh` `sj` `sk` `sl`     | Move to window                            |
+| `te`                    | New tab                                   |
+| `<Tab>` / `<S-Tab>`     | Next / previous tab                       |
+| `<C-m>`                 | Jump forward (what `<C-i>` used to do)    |
+| `<leader>j` or `\\`     | Pick a buffer, jumping to its window      |
+| `<leader>bd`            | Pick a buffer to close                    |
 
-### Insert Mode
+## Finding things
 
-| Keybinding  | Action                                 |
-| ----------- | -------------------------------------- |
-| `jj`        | Exit insert mode                       |
-| `<C-a>`     | Exit insert mode, append `;`           |
-| `<C-j>`     | Exit insert mode, append `;` + newline |
-| `<leader>v` | Paste without yanking deleted text     |
-| `<leader>d` | Delete without yanking                 |
-| `<leader>y` | Yank to system clipboard               |
-| `<leader>Y` | Yank line to system clipboard          |
-| `<leader>j` | Pick a buffer                          |
-| `<C-c>`     | Open color picker (ccc.nvim)           |
+| Key           | Action                         |
+| ------------- | ------------------------------ |
+| `<leader>ff`  | Find files                     |
+| `<leader>fg`  | Grep the repo (ripgrep)        |
+| `<leader>n`   | Notification history           |
+| `;;`          | Resume last picker             |
+| `;e`          | Diagnostics                    |
+| `;c`          | LSP incoming calls             |
+| `;h`          | Git diff hunks                 |
 
----
+## Files (yazi)
 
-### Visual Mode
+| Key          | Action                                |
+| ------------ | ------------------------------------- |
+| `<leader>e`  | yazi at the current file              |
+| `<leader>E`  | yazi in nvim's working directory      |
+| `<C-Up>`     | Resume the last yazi session          |
+| `<F1>`       | Help, inside yazi                     |
 
-| Keybinding  | Action                             |
-| ----------- | ---------------------------------- |
-| `<leader>v` | Paste without yanking deleted text |
-| `<leader>d` | Delete without yanking             |
-| `<leader>y` | Yank to system clipboard           |
-| `<leader>Y` | Yank line to system clipboard      |
-| `<leader>j` | Pick a buffer                      |
-| `<leader>e` | Open yazi at selected file         |
+## LSP and code
 
----
+| Key                 | Action                                     |
+| ------------------- | ------------------------------------------ |
+| `gd`                | Go to definition                           |
+| `gD`                | Go to declaration                          |
+| `gy`                | Go to type definition                      |
+| `gr`                | References                                 |
+| `gI`                | Source definition (TS) or implementation   |
+| `K` / `gK`          | Hover / signature help                     |
+| `<C-k>`             | Signature help (insert mode)               |
+| `<C-j>`             | Next diagnostic                            |
+| `]]` / `[[`         | Next / previous reference                  |
+| `<leader>ca`        | Code action                                |
+| `<leader>cr`        | Rename symbol                              |
+| `<leader>cR`        | Rename file                                |
+| `<leader>cl`        | LSP info                                   |
+| `;f`                | Format                                     |
+| `<leader>i`         | Toggle inlay hints                         |
+| `:ToggleFormatter`  | Turn format-on-save off for this buffer    |
 
-### Avante (`<leader>a`)
+Completion uses blink's default preset: `<C-y>` or `<C-f>` accepts, `<C-n>` and
+`<C-p>` move, `<C-e>` closes.
 
-Select code in visual mode, then `<leader>ai` to ask about it. The model is
-configured to explain and review, not to edit.
+## Git
 
-| Keybinding   | Action                                                      |
-| ------------ | ----------------------------------------------------------- |
-| `<leader>ai` | Ask about the selection (normal + visual)                   |
-| `<leader>an` | Start a new conversation                                    |
-| `<leader>as` | Stop the running answer                                     |
-| `<leader>at` | Toggle the sidebar                                          |
-| `<leader>af` | Focus the sidebar                                           |
-| `<leader>ar` | Refresh the answer                                          |
-| `<leader>ah` | Pick an earlier conversation                                |
-| `<leader>am` | Pick the Codex model                                        |
-| `<leader>aM` | Pick the Codex agent mode (read-only / agent / full access) |
-| `<leader>av` | Toggle the selection hint                                   |
-| `<leader>az` | Toggle Zen mode                                             |
-| `<leader>aB` | Add every open buffer to the context                        |
-| `<leader>aR` | Show the repo map                                           |
-| `<leader>aD` | Toggle debug output                                         |
-| `<leader>ae` | Edit the selection (asks the model for a diff)              |
+| Key           | Action                               |
+| ------------- | ------------------------------------ |
+| `<leader>lg`  | Lazygit at the git root              |
+| `<leader>lG`  | Lazygit in the cwd                   |
+| `;g`          | Lazygit                              |
+| `<leader>gb`  | Blame line                           |
+| `<leader>gB`  | Blame buffer                         |
+| `<leader>go`  | Open file as of the blamed commit    |
+| `<leader>gs`  | Stage or unstage the buffer          |
+| `<leader>gh`  | Stage hunk                           |
+| `<leader>gd`  | Toggle diff overlay                  |
+| `]c` / `[c`   | Next / previous hunk                 |
+| `<leader>dv`  | CodeDiff                             |
+| `<leader>dh`  | File history, this file              |
+| `<leader>dH`  | File history, whole repo             |
 
-Sidebar slash commands: `/explain`, `/review`, `/trace`.
+## Plugins
 
----
+| Key           | Action                                         |
+| ------------- | ---------------------------------------------- |
+| `<leader>ll`  | Review plugin updates (`vim.pack.update()`)    |
 
-### Snacks Dashboard (pinned keys)
+## Obsidian (`<leader>o`)
 
-| Key | Action          |
-| --- | --------------- |
-| `f` | Find File       |
-| `n` | New File        |
-| `g` | Find Text       |
-| `r` | Recent Files    |
-| `c` | Config          |
-| `s` | Restore Session |
-| `x` | Lazy Extras     |
-| `l` | Lazy            |
-| `q` | Quit            |
+Anywhere:
+
+| Key           | Action          |
+| ------------- | --------------- |
+| `<leader>oo`  | Find note       |
+| `<leader>os`  | Grep vault      |
+| `<leader>on`  | New note        |
+| `<leader>ow`  | Switch vault    |
+
+Inside a vault note, `<leader>ff`, `<leader>fg`, `<leader><space>`, `<leader>sg`
+and `<leader>sw` search the vault instead of the project, and these appear:
+
+| Key           | Mode | Action                   |
+| ------------- | ---- | ------------------------ |
+| `<leader>ob`  | n    | Backlinks                |
+| `<leader>ol`  | n    | Links in note            |
+| `<leader>ot`  | n    | Tags                     |
+| `<leader>or`  | n    | Rename note              |
+| `<leader>oT`  | n    | Insert template          |
+| `<leader>op`  | n    | Paste image              |
+| `<leader>oc`  | n    | Toggle checkbox          |
+| `<leader>oO`  | n    | Open in the Obsidian app |
+| `<leader>ok`  | x    | Link to existing note    |
+| `<leader>oK`  | x    | Link to new note         |
+| `<leader>oe`  | x    | Extract to new note      |
