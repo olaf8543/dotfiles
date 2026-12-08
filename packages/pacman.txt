@@ -187,6 +187,7 @@ x42-plugins
 xdg-desktop-portal-gtk
 xdg-desktop-portal-hyprland
 xdg-terminal-exec
+xh
 xournalpp
 yaru-icon-theme
 yay

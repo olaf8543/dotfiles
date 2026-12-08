@@ -1,10 +1,10 @@
 {
-  "workMinutes": 50,
-  "shortBreakMinutes": 10,
-  "longBreakMinutes": 15,
-  "longBreakEvery": 2,
+  "workMinutes": 10,
+  "shortBreakMinutes": 3,
+  "longBreakMinutes": 10,
+  "longBreakEvery": 5,
   "autoStartBreaks": true,
-  "autoStartWork": false,
+  "autoStartWork": true,
   "notify": true,
   "sound": true
 }

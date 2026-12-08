@@ -52,6 +52,7 @@ virt-viewer
 visual-studio-code-bin
 voxtype-bin
 x42-plugins
+xh
 yazi
 zam-plugins-lv2
 zen-browser-bin
