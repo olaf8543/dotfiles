@@ -11,7 +11,7 @@ StyledRect {
     id: root
 
     // Shape: {id, name, snippet, timestamp, unread, pinned, group, readOnly,
-    //         kind, latestMessageId, avatarPath, avatarColour}
+    //         kind, latestMessageId, avatarPath, avatarColour, avatarPeople}
     required property var conversation
     required property bool selected
     required property int avatarSize

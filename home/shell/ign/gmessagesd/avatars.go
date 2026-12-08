@@ -34,6 +34,10 @@ const avatarFetchTimeout = 30 * time.Second
 // geminiPhoneNumber has a photo without being a saved contact.
 const geminiPhoneNumber = "+18339913448"
 
+// groupFaces is how many people a group with no picture of its own is drawn
+// as. Three photos are still distinguishable in a list row; a fourth is not.
+const groupFaces = 3
+
 // avatarSubject is whose photo a thread shows.
 type avatarSubject struct {
 	// Key identifies the subject to Google and keys the relay's photo: a
@@ -41,6 +45,9 @@ type avatarSubject struct {
 	// Example: "11|+15551234567", or
 	// "https://lh3.googleusercontent.com/...".
 	Key string
+	// Name is the person, as the thread names them, "" for a group picture.
+	// It is what the panel draws a monogram from. Example: "Ada Lovelace".
+	Name string
 	// Number is the person's dialable number, "" for a group. It is what a
 	// vCard export is matched on. Example: "+15551234567".
 	Number string
@@ -154,34 +161,65 @@ func writeFileOnce(path string, data []byte) error {
 	return nil
 }
 
-// subjectOf is whose photo a thread shows: the group's own picture, or the one
-// other person in it. A group without a picture, and a thread with more than
-// one other person in it, have no photo and get a monogram instead.
+// subjectsOf is whose photos a thread shows: the group's own picture, the one
+// other person in a one-to-one thread, or -- for a group Google has no picture
+// for -- the first few people in it, which the panel draws as a pile.
 //
-// A subject is returned for every one-to-one thread, whether or not Google is
-// worth asking about it, because the vCard export answers for the numbers the
-// relay does not.
-func subjectOf(conv *gmproto.Conversation) (avatarSubject, bool) {
+// A subject is returned for every person, whether or not Google is worth asking
+// about them, because the vCard export answers for the numbers the relay does
+// not.
+func subjectsOf(conv *gmproto.Conversation) []avatarSubject {
 	if conv.GetIsGroupChat() {
 		if url := conv.GetGroupAvatarURL(); url != "" {
-			return avatarSubject{Key: url, Group: true, AskRelay: true}, true
+			return []avatarSubject{{Key: url, Group: true, AskRelay: true}}
 		}
-		return avatarSubject{}, false
+		return subjectsFor(others(conv))
 	}
-	var others []*gmproto.Participant
+	people := others(conv)
+	if len(people) != 1 {
+		return nil
+	}
+	return subjectsFor(people)
+}
+
+func subjectsFor(people []*gmproto.Participant) []avatarSubject {
+	var subjects []avatarSubject
+	for _, participant := range people {
+		subjects = append(subjects, avatarSubject{
+			Key:      participant.GetID().GetParticipantID(),
+			Name:     participantDisplayName(participant),
+			Number:   participant.GetID().GetNumber(),
+			AskRelay: mightHavePhoto(participant),
+		})
+	}
+	return subjects
+}
+
+// others is everyone in a thread but this account, one record per person.
+//
+// A thread can list the same number twice, and the visible record is the one
+// carrying the name, so a duplicate would otherwise draw the same person twice
+// and name them only once. A record with no number to match on is taken at its
+// word, there being nothing to tell it apart by.
+func others(conv *gmproto.Conversation) []*gmproto.Participant {
+	var people []*gmproto.Participant
+	at := make(map[string]int)
 	for _, participant := range conv.GetParticipants() {
-		if !participant.GetIsMe() {
-			others = append(others, participant)
+		if participant.GetIsMe() {
+			continue
 		}
+		key := numberKey(participant.GetID().GetNumber())
+		index, repeated := at[key]
+		if repeated && key != "" {
+			if participant.GetIsVisible() && !people[index].GetIsVisible() {
+				people[index] = participant
+			}
+			continue
+		}
+		at[key] = len(people)
+		people = append(people, participant)
 	}
-	if len(others) != 1 {
-		return avatarSubject{}, false
-	}
-	return avatarSubject{
-		Key:      others[0].GetID().GetParticipantID(),
-		Number:   others[0].GetID().GetNumber(),
-		AskRelay: mightHavePhoto(others[0]),
-	}, true
+	return people
 }
 
 // mightHavePhoto keeps the daemon from asking Google about every unsaved number
@@ -195,13 +233,42 @@ func mightHavePhoto(participant *gmproto.Participant) bool {
 	return strings.HasSuffix(number, ".goog") || number == geminiPhoneNumber
 }
 
-// AvatarPath is the cached photo for a thread, "" when it has none yet. The
-// relay's photo wins over the vCard export's, being the one the phone shows.
+// AvatarPath is the cached photo for a thread, "" when it has none yet. A
+// group the panel draws as a pile of its people has no one photo, and answers
+// "" whatever the cache holds for them.
 func (b *Bridge) AvatarPath(conv *gmproto.Conversation) string {
-	subject, ok := subjectOf(conv)
-	if !ok {
+	subjects := subjectsOf(conv)
+	if len(subjects) != 1 {
 		return ""
 	}
+	return b.subjectPath(subjects[0])
+}
+
+// AvatarPeople is who a group with no picture of its own is drawn as: a few of
+// the people in it, the ones with a photo first, because a pile of monograms
+// says less than a pile of faces. Nil for a thread with one picture to draw.
+func (b *Bridge) AvatarPeople(conv *gmproto.Conversation) []AvatarPerson {
+	subjects := subjectsOf(conv)
+	if len(subjects) < 2 {
+		return nil
+	}
+	var faces, monograms []AvatarPerson
+	for _, subject := range subjects {
+		person := AvatarPerson{Name: subject.Name, AvatarPath: b.subjectPath(subject)}
+		if person.AvatarPath == "" {
+			monograms = append(monograms, person)
+		} else {
+			faces = append(faces, person)
+		}
+	}
+	people := append(faces, monograms...)
+	return people[:min(len(people), groupFaces)]
+}
+
+// subjectPath is the cached photo for one subject, "" for one with none yet.
+// The relay's photo wins over the vCard export's, being the one the phone
+// shows.
+func (b *Bridge) subjectPath(subject avatarSubject) string {
 	if path, _ := b.avatars.Path(subject.Key); path != "" {
 		return path
 	}
@@ -228,12 +295,11 @@ func (b *Bridge) refreshAvatars(ctx context.Context, convs []*gmproto.Conversati
 
 func (b *Bridge) republishThreadsWithNewPhotos(convs []*gmproto.Conversation, arrived map[string]struct{}) {
 	for _, conv := range convs {
-		subject, ok := subjectOf(conv)
-		if !ok {
-			continue
-		}
-		if _, isNew := arrived[subject.Key]; isNew {
-			b.publishConversation(conv)
+		for _, subject := range subjectsOf(conv) {
+			if _, isNew := arrived[subject.Key]; isNew {
+				b.publishConversation(conv)
+				break
+			}
 		}
 	}
 }
@@ -244,24 +310,22 @@ func (b *Bridge) republishThreadsWithNewPhotos(convs []*gmproto.Conversation, ar
 func (b *Bridge) unknownSubjects(convs []*gmproto.Conversation) (people, groups []string) {
 	seen := make(map[string]struct{})
 	for _, conv := range convs {
-		subject, ok := subjectOf(conv)
-		if !ok {
-			continue
-		}
-		if !subject.AskRelay {
-			continue
-		}
-		if _, known := b.avatars.Path(subject.Key); known {
-			continue
-		}
-		if _, repeated := seen[subject.Key]; repeated {
-			continue
-		}
-		seen[subject.Key] = struct{}{}
-		if subject.Group {
-			groups = append(groups, subject.Key)
-		} else {
-			people = append(people, subject.Key)
+		for _, subject := range subjectsOf(conv) {
+			if !subject.AskRelay {
+				continue
+			}
+			if _, known := b.avatars.Path(subject.Key); known {
+				continue
+			}
+			if _, repeated := seen[subject.Key]; repeated {
+				continue
+			}
+			seen[subject.Key] = struct{}{}
+			if subject.Group {
+				groups = append(groups, subject.Key)
+			} else {
+				people = append(people, subject.Key)
+			}
 		}
 	}
 	return people, groups

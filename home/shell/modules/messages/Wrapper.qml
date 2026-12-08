@@ -32,7 +32,9 @@ Item {
             screenState.session = false;
         } else {
             // A panel that closes goes back to the thread list, so the next
-            // open does not resume a half-typed reply to whoever was open.
+            // open starts where the panel itself does. What was half typed
+            // into the thread is not lost by that: it is kept as the thread's
+            // draft and comes back with the thread.
             Messages.closeConversation();
         }
     }
