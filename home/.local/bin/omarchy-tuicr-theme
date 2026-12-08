@@ -1,0 +1,406 @@
+#!/usr/bin/env python3
+"""Render the active Omarchy palette into tuicr's local theme files.
+
+Writes `omarchy.toml` and `omarchy.tmTheme` into tuicr's themes directory, so
+`theme = "omarchy"` in tuicr's config.toml follows whatever Omarchy theme is
+set. Installed as a theme-set hook; also runnable by hand.
+
+Two things shape the mapping:
+
+- Omarchy's colors.toml carries 24 colours that every stock theme defines, plus
+  `orange` and `brown` that three of them omit. tuicr wants 42 keys, none of
+  them optional, so the missing ones are synthesised: diff backgrounds by
+  blending the theme background toward its green and red, badge foregrounds by
+  picking whichever of the theme's darkest and lightest colours contrasts more
+  with the badge.
+- A palette colour is not guaranteed to be legible on that palette's own
+  background. Omarchy themes range from `vantablack` to `white`, and some pick
+  a `yellow` that is nearly the foreground. Every colour that lands on text
+  goes through `readable()`, which mixes it toward white or black until it
+  clears a WCAG contrast ratio against the panel background.
+
+The source is the materialised theme under the state directory rather than
+`/usr/share/omarchy/themes/<slug>/`, so a user overlay in
+`~/.config/omarchy/themes/<slug>/colors.toml` is picked up too.
+
+tuicr reads its theme once at startup. A retint does not reach a tuicr that is
+already open; the next run picks it up.
+"""
+
+import argparse
+import os
+import sys
+import tomllib
+from pathlib import Path
+
+CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+STATE_HOME = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+
+THEME_DIR = STATE_HOME / "omarchy/current/theme"
+TUICR_DIR = CONFIG_HOME / "tuicr"
+THEME_NAME = "omarchy"
+
+# Colours every stock colors.toml defines. A theme missing one of these is
+# malformed rather than merely sparse, so the generator stops instead of
+# guessing at the whole look.
+REQUIRED = (
+    "accent", "selection", "muted",
+    "background", "dark_background", "darker_background", "lighter_background",
+    "foreground", "dark_foreground", "light_foreground", "bright_foreground",
+    "red", "yellow", "green", "cyan", "blue", "magenta",
+    "bright_red", "bright_yellow", "bright_green",
+    "bright_cyan", "bright_blue", "bright_magenta",
+)
+
+# Contrast ratios against the panel background. Body text and anything that
+# carries meaning on its own gets 4.0; dim and decorative colours get 2.5,
+# below which `muted` in the darker themes would be lifted into the foreground
+# and stop reading as muted.
+CONTRAST_TEXT = 4.0
+CONTRAST_DIM = 2.5
+
+
+def parse_hex(value):
+    text = value.strip().lstrip("#")
+    if len(text) == 3:
+        text = "".join(ch * 2 for ch in text)
+    if len(text) != 6:
+        raise ValueError(f"not a #RRGGBB colour: {value!r}")
+    return tuple(int(text[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def to_hex(rgb):
+    return "#%02x%02x%02x" % tuple(max(0, min(255, round(c))) for c in rgb)
+
+
+def luminance(rgb):
+    channels = []
+    for raw in rgb:
+        c = raw / 255
+        channels.append(c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4)
+    r, g, b = channels
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast(a, b):
+    la, lb = luminance(a), luminance(b)
+    lighter, darker = max(la, lb), min(la, lb)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def blend(base, other, amount):
+    return tuple(b + (o - b) * amount for b, o in zip(base, other))
+
+
+def readable(rgb, background, target):
+    """Mix rgb toward white or black until it clears `target` on background.
+
+    Mixing rather than an HSL lightness shift: it desaturates, but it is
+    monotonic in contrast, so the loop always terminates on a colour that
+    passes instead of stalling on a saturated hue whose luminance has already
+    peaked.
+    """
+    if contrast(rgb, background) >= target:
+        return rgb
+    toward = (255, 255, 255) if luminance(background) < 0.5 else (0, 0, 0)
+    amount = 0.0
+    while amount < 1.0:
+        amount += 0.05
+        candidate = blend(rgb, toward, amount)
+        if contrast(candidate, background) >= target:
+            return candidate
+    return toward
+
+
+def load_palette(path):
+    with path.open("rb") as handle:
+        raw = tomllib.load(handle)
+    missing = [key for key in REQUIRED if key not in raw]
+    if missing:
+        raise SystemExit(f"{path}: missing colours: {', '.join(missing)}")
+    palette = {}
+    for key, value in raw.items():
+        if isinstance(value, str) and value.strip().startswith("#"):
+            palette[key] = parse_hex(value)
+    palette["mode"] = raw.get("mode", "dark")
+    # Three stock themes omit orange. bright_yellow is the nearest warm colour
+    # every palette has, and it is what the warning and modified-file roles
+    # would otherwise fall back to anyway.
+    palette.setdefault("orange", palette["bright_yellow"])
+    return palette
+
+
+def build_colors(palette):
+    bg = palette["background"]
+    dark = palette["mode"] != "light"
+
+    def text(name, target=CONTRAST_TEXT):
+        return readable(palette[name], bg, target)
+
+    # Tints for added and deleted lines. Omarchy defines no diff colours, so
+    # the background is pulled a short way toward the palette's green and red.
+    # Light themes need less of it: the same amount over a near-white ground
+    # reads as a solid block rather than a tint.
+    add_bg = blend(bg, palette["green"], 0.22 if dark else 0.14)
+    del_bg = blend(bg, palette["red"], 0.20 if dark else 0.13)
+
+    add = text("green")
+    delete = text("red")
+
+    def badge_fg(background_rgb):
+        """Label colour for small text on a saturated badge ground.
+
+        The palette's own extremes are preferred so a badge stays in-theme, but
+        a mid-tone ground in a light theme can be far from both of them. Black
+        and white back them up: rose-pine's update badge reaches only 2.4
+        against `darker_background`, which is too thin for a one-word label.
+        """
+        in_theme = (palette["darker_background"], palette["bright_foreground"])
+        for candidate in in_theme:
+            if contrast(candidate, background_rgb) >= CONTRAST_TEXT:
+                return candidate
+        everything = in_theme + ((0, 0, 0), (255, 255, 255))
+        return max(everything, key=lambda c: contrast(c, background_rgb))
+
+    info_bg = text("blue", CONTRAST_DIM)
+    warning_bg = text("bright_yellow", CONTRAST_DIM)
+    error_bg = text("red", CONTRAST_DIM)
+    update_bg = text("orange", CONTRAST_DIM)
+    mode_bg = text("accent", CONTRAST_DIM)
+
+    return {
+        "panel_bg": bg,
+        "bg_highlight": palette["selection"],
+        "fg_primary": palette["foreground"],
+        "fg_secondary": text("dark_foreground", CONTRAST_DIM),
+        "fg_dim": text("muted", CONTRAST_DIM),
+
+        "diff_add": add,
+        "diff_add_bg": add_bg,
+        "diff_del": delete,
+        "diff_del_bg": del_bg,
+        "diff_context": palette["foreground"],
+        "diff_hunk_header": text("cyan"),
+        "expanded_context_fg": text("muted", CONTRAST_DIM),
+
+        "syntax_add_bg": add_bg,
+        "syntax_del_bg": del_bg,
+
+        "file_added": add,
+        "file_modified": text("orange"),
+        "file_deleted": delete,
+        "file_renamed": text("magenta"),
+
+        "reviewed": add,
+        "pending": text("bright_yellow"),
+
+        "comment_note": text("bright_cyan"),
+        "comment_suggestion": text("cyan"),
+        "comment_issue": delete,
+        "comment_praise": add,
+
+        "border_focused": palette["accent"],
+        "border_unfocused": palette["selection"],
+        "status_bar_bg": palette["lighter_background"],
+        "cursor_color": text("bright_foreground", CONTRAST_DIM),
+        "cursor_line_bg": blend(bg, palette["lighter_background"], 0.55),
+        "branch_name": text("magenta"),
+        "help_indicator": text("dark_foreground", CONTRAST_DIM),
+
+        "message_info_fg": badge_fg(info_bg),
+        "message_info_bg": info_bg,
+        "message_warning_fg": badge_fg(warning_bg),
+        "message_warning_bg": warning_bg,
+        "message_error_fg": badge_fg(error_bg),
+        "message_error_bg": error_bg,
+        "update_badge_fg": badge_fg(update_bg),
+        "update_badge_bg": update_bg,
+
+        "mode_fg": badge_fg(mode_bg),
+        "mode_bg": mode_bg,
+    }
+
+
+# Ordered so the generated file reads in sections rather than alphabetically.
+COLOR_SECTIONS = (
+    ("surfaces", ("panel_bg", "bg_highlight", "fg_primary", "fg_secondary", "fg_dim")),
+    ("diff body", ("diff_add", "diff_add_bg", "diff_del", "diff_del_bg",
+                   "diff_context", "diff_hunk_header", "expanded_context_fg",
+                   "syntax_add_bg", "syntax_del_bg")),
+    ("file tree", ("file_added", "file_modified", "file_deleted", "file_renamed",
+                   "reviewed", "pending")),
+    ("comment types", ("comment_note", "comment_suggestion", "comment_issue",
+                       "comment_praise")),
+    ("chrome", ("border_focused", "border_unfocused", "status_bar_bg",
+                "cursor_color", "cursor_line_bg", "branch_name", "help_indicator")),
+    ("badges", ("message_info_fg", "message_info_bg",
+                "message_warning_fg", "message_warning_bg",
+                "message_error_fg", "message_error_bg",
+                "update_badge_fg", "update_badge_bg", "mode_fg", "mode_bg")),
+)
+
+
+def render_theme_toml(colors, slug):
+    lines = [
+        f"# Generated from the Omarchy theme {slug!r} by omarchy-tuicr-theme.",
+        "# Edits are overwritten on the next theme change. Change the generator",
+        "# at ~/.local/bin/omarchy-tuicr-theme instead.",
+        "",
+        f'syntax_theme = "{THEME_NAME}.tmTheme"',
+    ]
+    for heading, keys in COLOR_SECTIONS:
+        lines += ["", f"# {heading}"]
+        lines += [f'{key} = "{to_hex(colors[key])}"' for key in keys]
+    return "\n".join(lines) + "\n"
+
+
+def syntax_scopes(palette):
+    bg = palette["background"]
+
+    def text(name, target=CONTRAST_TEXT):
+        return readable(palette[name], bg, target)
+
+    return (
+        ("Comment", "comment", text("muted", CONTRAST_DIM), "italic"),
+        ("Keyword", "keyword, storage, storage.type, keyword.operator",
+         text("magenta"), None),
+        ("String", "string, string.quoted", text("green"), None),
+        ("Constant", "constant, constant.numeric, constant.language, "
+         "constant.character.escape", text("bright_yellow"), None),
+        ("Function", "entity.name.function, support.function, meta.function-call",
+         text("cyan"), None),
+        ("Type", "entity.name.type, entity.name.class, support.type, support.class",
+         text("bright_cyan"), None),
+        ("Variable", "variable, support.variable", palette["foreground"], None),
+        ("Parameter and tag",
+         "variable.parameter, entity.name.tag, entity.other.attribute-name",
+         text("blue"), None),
+        ("Punctuation", "punctuation, meta.brace",
+         text("dark_foreground", CONTRAST_DIM), None),
+    )
+
+
+def render_syntax_theme(palette, colors, slug):
+    out = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+        f"<!-- Generated from the Omarchy theme '{slug}' by omarchy-tuicr-theme. -->",
+        '<plist version="1.0">',
+        "<dict>",
+        "  <key>name</key>",
+        f"  <string>Omarchy {slug}</string>",
+        "  <key>settings</key>",
+        "  <array>",
+        "    <dict>",
+        "      <key>settings</key>",
+        "      <dict>",
+    ]
+    base = (
+        ("foreground", colors["fg_primary"]),
+        ("background", colors["panel_bg"]),
+        ("caret", colors["cursor_color"]),
+        ("selection", colors["bg_highlight"]),
+        ("lineHighlight", colors["cursor_line_bg"]),
+    )
+    for key, value in base:
+        out += [f"        <key>{key}</key>", f"        <string>{to_hex(value)}</string>"]
+    out += ["      </dict>", "    </dict>"]
+
+    for name, scope, color, style in syntax_scopes(palette):
+        out += [
+            "    <dict>",
+            "      <key>name</key>",
+            f"      <string>{name}</string>",
+            "      <key>scope</key>",
+            f"      <string>{scope}</string>",
+            "      <key>settings</key>",
+            "      <dict>",
+            "        <key>foreground</key>",
+            f"        <string>{to_hex(color)}</string>",
+        ]
+        if style:
+            out += ["        <key>fontStyle</key>", f"        <string>{style}</string>"]
+        out += ["      </dict>", "    </dict>"]
+
+    # Invalid inverts: the error colour as a ground, the panel background on top.
+    out += [
+        "    <dict>",
+        "      <key>name</key>",
+        "      <string>Invalid</string>",
+        "      <key>scope</key>",
+        "      <string>invalid, invalid.illegal</string>",
+        "      <key>settings</key>",
+        "      <dict>",
+        "        <key>foreground</key>",
+        f"        <string>{to_hex(colors['message_error_fg'])}</string>",
+        "        <key>background</key>",
+        f"        <string>{to_hex(colors['message_error_bg'])}</string>",
+        "      </dict>",
+        "    </dict>",
+        "  </array>",
+        "</dict>",
+        "</plist>",
+    ]
+    return "\n".join(out) + "\n"
+
+
+def write_atomic(path, content):
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(content, encoding="utf-8")
+    temporary.replace(path)
+
+
+def warn_if_unselected(config_path):
+    """tuicr only loads the generated theme if its config asks for it."""
+    if not config_path.exists():
+        print(f"warning: {config_path} does not exist; tuicr will ignore the "
+              f'generated theme until it contains theme = "{THEME_NAME}"',
+              file=sys.stderr)
+        return
+    try:
+        with config_path.open("rb") as handle:
+            selected = tomllib.load(handle).get("theme")
+    except (tomllib.TOMLDecodeError, OSError) as error:
+        print(f"warning: cannot read {config_path}: {error}", file=sys.stderr)
+        return
+    if selected != THEME_NAME:
+        print(f"warning: {config_path} sets theme = {selected!r}; the generated "
+              f'theme is unused until that is "{THEME_NAME}"', file=sys.stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("slug", nargs="?", help="theme slug, for the file header "
+                        "only (the hook passes it; otherwise it is read from "
+                        "the state directory)")
+    parser.add_argument("--source", type=Path, default=THEME_DIR,
+                        help=f"directory holding colors.toml (default: {THEME_DIR})")
+    parser.add_argument("--out-dir", type=Path, default=TUICR_DIR / "themes",
+                        help="where to write the theme files")
+    arguments = parser.parse_args()
+
+    colors_path = arguments.source / "colors.toml"
+    if not colors_path.exists():
+        raise SystemExit(f"no palette at {colors_path}")
+
+    slug = arguments.slug
+    if not slug:
+        name_file = STATE_HOME / "omarchy/current/theme.name"
+        slug = name_file.read_text().strip() if name_file.exists() else "unknown"
+
+    palette = load_palette(colors_path)
+    colors = build_colors(palette)
+
+    arguments.out_dir.mkdir(parents=True, exist_ok=True)
+    write_atomic(arguments.out_dir / f"{THEME_NAME}.toml",
+                 render_theme_toml(colors, slug))
+    write_atomic(arguments.out_dir / f"{THEME_NAME}.tmTheme",
+                 render_syntax_theme(palette, colors, slug))
+
+    if arguments.out_dir == TUICR_DIR / "themes":
+        warn_if_unselected(TUICR_DIR / "config.toml")
+
+
+if __name__ == "__main__":
+    main()

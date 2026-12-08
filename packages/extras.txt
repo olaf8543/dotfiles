@@ -44,6 +44,7 @@ swtpm
 tailscale
 thunar
 ttf-firacode-nerd
+tuicr
 ueberzugpp
 vesktop
 virt-install

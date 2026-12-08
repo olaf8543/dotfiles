@@ -149,6 +149,10 @@ means diffing against upstream yourself. There is no merge path set up.
   directory as the config, so `manifest.txt` links the three hand-edited paths
   under `~/.config/herdr` rather than the directory around them.
   `docs/MANUAL.md` says how to register the tab-picker plugin again.
+- tuicr's theme. `~/.config/tuicr/themes/` is rewritten from the Omarchy
+  palette on every theme switch. The generator is
+  `~/.local/bin/omarchy-tuicr-theme`, which is tracked; its output is
+  gitignored, and `./dots install 50` renders it.
 - `~/Projects/gtasks`, the Rust CLI behind the tasks panel. It is its own repo;
   `docs/MANUAL.md` says how to get it back.
 

@@ -45,6 +45,7 @@ make_scripts_executable() {
     omarchy-qt-theme
     omarchy-ytm-theme
     omarchy-pear-theme
+    omarchy-tuicr-theme
     gtasks-window
   )
 
@@ -83,9 +84,17 @@ install_caelestia_themes() {
 # Render the active omarchy theme into every consumer once, so a freshly
 # installed machine is themed before the first theme switch rather than after.
 apply_theme_once() {
+  local generators=(
+    omarchy-caelestia-scheme
+    omarchy-qt-theme
+    omarchy-ytm-theme
+    omarchy-pear-theme
+    omarchy-tuicr-theme
+  )
+
   local generator
 
-  for generator in omarchy-caelestia-scheme omarchy-qt-theme omarchy-ytm-theme omarchy-pear-theme; do
+  for generator in "${generators[@]}"; do
     local path="${HOME}/.local/bin/${generator}"
 
     if [[ ! -x "${path}" ]]; then

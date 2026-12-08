@@ -1,0 +1,26 @@
+theme = "omarchy"
+diff_view = "side-by-side"
+ignore_whitespace = false
+mouse = true
+scroll_offset = 10
+leader = ";"               # configurable prefix for leader shortcuts
+
+[[comment_types]]
+id = "issue"
+color = "red"
+definition = "must fix before merge"
+
+[[comment_types]]
+id = "suggestion"
+color = "yellow"
+definition = "worth changing, but does not block the merge"
+
+[[comment_types]]
+id = "praise"
+color = "green"
+definition = "this is really good as written; good work!"
+
+[[comment_types]]
+id = "question"
+color = "magenta"
+definition = "this isn't something that needs changing, and shouldn't be logged, but the user doesn't understand what this means, explain it."

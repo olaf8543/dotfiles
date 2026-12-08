@@ -1,0 +1,6 @@
+#!/bin/bash
+# Rebuild tuicr's local theme from the newly set Omarchy palette.
+# The theme slug arrives as $1 and is forwarded for the generated file header.
+set -euo pipefail
+
+exec "${HOME}/.local/bin/omarchy-tuicr-theme" "$@"

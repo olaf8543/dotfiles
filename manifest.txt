@@ -82,6 +82,7 @@ link  .config/btop
 link  .config/htop
 link  .config/yazi
 link  .config/lazygit
+link  .config/tuicr
 link  .config/fastfetch
 link  .config/cava
 link  .config/imv

@@ -58,6 +58,12 @@ home/.config/omarchy/themes/
 home/.config/omarchy/backgrounds/caelestia*/
 **/.git/
 
+# --- tuicr's theme, rewritten on every omarchy theme switch ------------------------------
+# The theme-set hook runs ~/.local/bin/omarchy-tuicr-theme, which renders the
+# active palette into these two files. The generator is tracked; its output is
+# not, and install.d/50 regenerates it.
+home/.config/tuicr/themes/
+
 # --- Timestamped backups this machine makes on its own ----------------------------------
 *.bak
 *.bak.*

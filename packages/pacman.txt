@@ -164,6 +164,7 @@ ttf-firacode-nerd
 ttf-ia-writer
 ttf-jetbrains-mono-nerd-basic
 ttfx
+tuicr
 tzupdate
 udiskie
 ueberzugpp

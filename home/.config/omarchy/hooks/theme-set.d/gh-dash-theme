@@ -1,0 +1,9 @@
+#!/bin/bash
+# Rebuild gh-dash's theme file from the newly set Omarchy palette.
+# The theme slug arrives as $1 and is forwarded for the generated file header.
+#
+# gh-dash reads its config once at startup, so a dashboard that is already open
+# keeps the old colours until it is restarted.
+set -euo pipefail
+
+exec "${HOME}/.local/bin/omarchy-gh-dash-theme" "$@"
