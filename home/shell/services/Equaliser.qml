@@ -52,7 +52,10 @@ Singleton {
     // Set by a Ref for as long as something is showing these values.
     property int refCount
 
-    readonly property bool available: socket.connected
+    // The live connection, or null before the first attempt. Replaced whole on
+    // every retry; see reconnect().
+    property Socket socket
+    readonly property bool available: socket?.connected ?? false
     property bool bypassed
     property list<real> gains: [0, 0, 0]
 
@@ -116,7 +119,7 @@ Singleton {
     }
 
     function ask(token: string, property: string): void {
-        if (!socket.connected)
+        if (!available)
             return;
         pending = [...pending, token];
         send(`get_property:output:equalizer:0:${property}`);
@@ -132,10 +135,21 @@ Singleton {
     }
 
     function send(msg: string): void {
-        if (!socket.connected)
+        if (!available)
             return;
         socket.write(`${msg}\n`);
         socket.flush();
+    }
+
+    // Throws the old socket away and dials again with a new one. Quickshell's
+    // Socket cannot do a second attempt itself: one that failed to connect
+    // keeps its dead QLocalSocket, and setting `connected` again is a no-op
+    // from then on. A shell that starts before EasyEffects would otherwise
+    // never reach it.
+    function reconnect(): void {
+        const old = socket;
+        socket = socketFactory.createObject(root);
+        old?.destroy();
     }
 
     function handleReply(line: string): void {
@@ -162,42 +176,52 @@ Singleton {
 
     // A surface that just opened should not sit on stale values while it waits
     // for the next poll.
+    // Nor should it sit dead for a retry interval when EasyEffects came up
+    // since the last attempt.
     onRefCountChanged: {
-        if (refCount > 0)
+        if (refCount <= 0)
+            return;
+        if (available)
             refresh();
+        else
+            reconnect();
     }
 
-    Socket {
-        id: socket
+    Component.onCompleted: reconnect()
 
-        path: `${Quickshell.env("XDG_RUNTIME_DIR")}/EasyEffectsServer`
-        connected: true
+    Component {
+        id: socketFactory
 
-        onConnectedChanged: {
-            if (connected)
-                root.refresh();
-            else
-                root.pending = [];
-        }
+        Socket {
+            path: `${Quickshell.env("XDG_RUNTIME_DIR")}/EasyEffectsServer`
+            connected: true
 
-        parser: SplitParser {
-            onRead: data => root.handleReply(data)
+            onConnectedChanged: {
+                if (connected)
+                    root.refresh();
+                else
+                    root.pending = [];
+            }
+
+            parser: SplitParser {
+                onRead: data => root.handleReply(data)
+            }
         }
     }
 
     // EasyEffects removes its socket when it exits and creates a new one when
     // it starts, so a dead connection has to be retried rather than waited on.
     Timer {
-        running: root.refCount > 0 && !socket.connected
+        running: root.refCount > 0 && !root.available
         interval: 5000
         repeat: true
-        onTriggered: socket.connected = true
+        onTriggered: root.reconnect()
     }
 
     // Picks up edits made in the EasyEffects window itself, which the socket
     // never announces.
     Timer {
-        running: root.refCount > 0 && socket.connected
+        running: root.refCount > 0 && root.available
         interval: 2000
         repeat: true
         onTriggered: {
