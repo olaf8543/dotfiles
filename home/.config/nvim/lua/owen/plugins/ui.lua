@@ -5,21 +5,39 @@ local lazygit_utils = require("owen.utils.lazygit")
 require("mini.icons").setup()
 require("mini.icons").mock_nvim_web_devicons()
 
--- Colorscheme comes from Omarchy. On every colorscheme change, derive the
--- tabline colours first (they read Normal's bg), then clear the backgrounds.
+-- Colorscheme comes from Omarchy. Clear the backgrounds on every colorscheme
+-- change so the terminal's opacity shows through.
 vim.api.nvim_create_autocmd("ColorScheme", {
 	group = vim.api.nvim_create_augroup("OmarchyTheme", { clear = true }),
 	callback = function()
-		require("owen.utils.tabline").setup()
 		require("owen.utils.transparency").apply()
 	end,
 })
 require("owen.utils.omarchy").apply()
 require("owen.utils.omarchy").watch()
 
--- Custom tabline setup
-vim.o.showtabline = 1
-vim.o.tabline = "%!v:lua.require('owen.utils.tabline').render()"
+-- Buffers along the top, as in my LazyVim config. Hidden while only one buffer
+-- is open. bufferline re-reads its colours on its own ColorScheme autocmd.
+require("bufferline").setup({
+	options = {
+		close_command = function(n)
+			Snacks.bufdelete(n)
+		end,
+		right_mouse_command = function(n)
+			Snacks.bufdelete(n)
+		end,
+		diagnostics = "nvim_lsp",
+		always_show_bufferline = false,
+		diagnostics_indicator = function(_, _, diag)
+			local ret = (diag.error and icons.diagnostics.Error .. diag.error .. " " or "")
+				.. (diag.warning and icons.diagnostics.Warn .. diag.warning or "")
+			return vim.trim(ret)
+		end,
+		offsets = {
+			{ filetype = "snacks_layout_box" },
+		},
+	},
+})
 
 require("snacks").setup({
 	indent = { enabled = true },

@@ -47,8 +47,10 @@ wherever I already had one. Pause after any prefix (`<leader>`, `;`, `s`, `g`,
 | `te`                    | New tab                                   |
 | `<Tab>` / `<S-Tab>`     | Next / previous tab                       |
 | `<C-m>`                 | Jump forward (what `<C-i>` used to do)    |
-| `<leader>j` or `\\`     | Pick a buffer, jumping to its window      |
-| `<leader>bd`            | Pick a buffer to close                    |
+| `H` / `L`               | Previous / next buffer in the bufferline  |
+| `<leader>j`             | Pick a buffer by its bufferline letter    |
+| `<leader>bd`            | Pick a buffer to close by its letter      |
+| `\\`                    | Buffer picker, jumping to its window      |
 
 ## Finding things
 

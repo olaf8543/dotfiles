@@ -10,6 +10,7 @@ Where it differs from his:
   names, and re-reads it whenever `omarchy theme set` swaps the theme.
   `:OmarchyTheme` reapplies it by hand.
 - yazi.nvim instead of oil.
+- bufferline.nvim across the top instead of his tab-only tabline.
 - My own keybindings win wherever I already had one. See `KEYBINDINGS.md`.
 - No copilot. obsidian.nvim comes over from my old config.
 - Go, Python, C, Dart, Docker and friends get LSPs and formatters on top of his
@@ -25,5 +26,5 @@ init.lua
 after/lsp/          per-server overrides for vim.lsp.config
 lua/owen/config/    options, keymaps, autocmds, commands
 lua/owen/plugins/   vim.pack.add() list and each plugin's setup
-lua/owen/utils/     theme loader, tabline, lualine parts, lazygit glue
+lua/owen/utils/     theme loader, lualine parts, lazygit glue
 ```

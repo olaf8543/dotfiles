@@ -23,6 +23,7 @@ vim.pack.add({
 	{ src = gh("nvim-mini/mini.icons") },
 	{ src = gh("folke/snacks.nvim") },
 	{ src = gh("nvim-lualine/lualine.nvim") },
+	{ src = gh("akinsho/bufferline.nvim") },
 	{ src = gh("b0o/incline.nvim") },
 	{ src = gh("esmuellert/codediff.nvim") },
 	{ src = gh("rachartier/tiny-cmdline.nvim") },

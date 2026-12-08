@@ -135,6 +135,14 @@ map({
 	},
 })
 
+-- Bufferline, same keys as my LazyVim config
+map({
+	{ "H", "<cmd>BufferLineCyclePrev<cr>", desc = "Previous buffer" },
+	{ "L", "<cmd>BufferLineCycleNext<cr>", desc = "Next buffer" },
+	{ "<leader>j", "<cmd>BufferLinePick<cr>", desc = "Pick a buffer", mode = { "n", "v" } },
+	{ "<leader>bd", "<cmd>BufferLinePickClose<cr>", desc = "Pick a buffer to close" },
+})
+
 -- Snacks
 --- Buffer picker that jumps to the window already showing the buffer (any
 --- tab) instead of opening it again in the current one.
@@ -173,22 +181,6 @@ map({
 		"\\\\",
 		jump_to_buffer,
 		desc = "List buffers",
-	},
-	{ "<leader>j", jump_to_buffer, desc = "Pick a buffer", mode = { "n", "v" } },
-	{
-		"<leader>bd",
-		function()
-			Snacks.picker.buffers({
-				title = "Close buffer",
-				confirm = function(picker, item)
-					picker:close()
-					if item then
-						Snacks.bufdelete(item.buf)
-					end
-				end,
-			})
-		end,
-		desc = "Pick a buffer to close",
 	},
 	{ ";e", Snacks.picker.diagnostics, desc = "Diagnostics" },
 	{ ";c", Snacks.picker.lsp_incoming_calls, desc = "LSP incoming calls" },
