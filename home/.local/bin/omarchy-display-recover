@@ -1,0 +1,289 @@
+#!/bin/bash
+# omarchy:summary=Recover external displays stuck at 0x0 after a dock replug
+# omarchy:group=display
+# omarchy:name=recover
+# omarchy:args=[check|now|watch]
+# omarchy:examples=omarchy display recover now | omarchy display recover watch
+
+# Aquamarine 0.15.0 never disables the kernel CRTC of a connector that goes
+# away, so the second time a DisplayPort output shows up in one Hyprland
+# session every modeset on it is rejected with EINVAL and Hyprland parks the
+# monitor at 0x0 (hyprwm/aquamarine#386). Bouncing through an empty virtual
+# terminal makes fbcon run a full modeset, which releases the orphaned CRTC,
+# and Hyprland's next commit then goes through.
+#
+#   check   list outputs currently stuck at 0x0; exit 1 if there are any
+#   now     recover once, immediately
+#   watch   follow Hyprland's event socket and recover after every hotplug
+#
+# Run from anywhere:
+#
+#   omarchy-display-recover now
+
+set -euo pipefail
+
+readonly RED=$'\e[31m'
+readonly YELLOW=$'\e[33m'
+readonly GREEN=$'\e[32m'
+readonly RESET=$'\e[0m'
+
+# Seconds to let Hyprland finish reacting to a hotplug before looking at it.
+readonly SETTLE_SECONDS=3
+# Seconds to sit on the console VT so fbcon actually completes its modeset.
+readonly VT_DWELL_SECONDS=2
+# How many VT bounces to try before giving up on one hotplug.
+readonly MAX_ATTEMPTS=2
+# Ignore further hotplug events for this long after an attempt.
+readonly COOLDOWN_SECONDS=20
+# Give up waiting for the lock screen to go away after this long.
+readonly LOCK_WAIT_SECONDS=120
+
+last_attempt=0
+
+info() {
+  echo "${GREEN}display-recover${RESET} ${*}" >&2
+}
+
+warn() {
+  echo "${YELLOW}display-recover${RESET} ${*}" >&2
+}
+
+error() {
+  echo "${RED}display-recover${RESET} ${*}" >&2
+}
+
+notify() {
+  if command -v notify-send >/dev/null; then
+    notify-send -a "Displays" "${1}" "${2}"
+  fi
+}
+
+oneline() {
+  tr '\n' ' '
+}
+
+# --- state ------------------------------------------------------------------
+
+# Enabled monitors Hyprland could not set a mode on. Those report 0x0.
+wedged_outputs() {
+  hyprctl monitors -j | jq -r '
+    .[]
+    | select(.disabled == false)
+    | select(.width == 0 or .height == 0)
+    | .name'
+}
+
+current_vt() {
+  local active
+  active="$(cat /sys/class/tty/tty0/active)"
+  echo "${active#tty}"
+}
+
+session_id() {
+  if [[ -n "${XDG_SESSION_ID:-}" ]]; then
+    echo "${XDG_SESSION_ID}"
+    return 0
+  fi
+  loginctl show-user "$(id -u)" -p Display --value
+}
+
+seat_name() {
+  local seat
+  seat="$(loginctl show-session "$(session_id)" -p Seat --value)"
+  if [[ -z "${seat}" ]]; then
+    seat="seat0"
+  fi
+  echo "${seat}"
+}
+
+# VT numbers already claimed by a logind session. Column one of the listing is
+# the session id; there is no --json in this systemd.
+session_vts() {
+  local id
+  for id in $(loginctl list-sessions --no-legend | awk '{ print $1 }'); do
+    loginctl show-session "${id}" -p VTNr --value
+  done
+}
+
+# Lowest console VT that holds no session and is not the one we are on.
+free_vt() {
+  local taken vt
+  taken=" $(session_vts | oneline) $(current_vt) "
+  for vt in 2 3 4 5 6 7 8; do
+    case "${taken}" in
+      *" ${vt} "*) continue ;;
+    esac
+    echo "${vt}"
+    return 0
+  done
+  return 1
+}
+
+# --- recovery ---------------------------------------------------------------
+
+# logind grants this to the active session, so no root and no polkit prompt.
+switch_vt() {
+  busctl --system call org.freedesktop.login1 \
+    "/org/freedesktop/login1/seat/$(seat_name)" \
+    org.freedesktop.login1.Seat SwitchTo u "${1}" >/dev/null
+}
+
+lock_active() {
+  pgrep -x hyprlock >/dev/null
+}
+
+# A VT bounce under a lock screen would flash the desktop, so hold off.
+wait_for_unlock() {
+  local waited=0
+  while lock_active; do
+    if (( waited >= LOCK_WAIT_SECONDS )); then
+      return 1
+    fi
+    sleep 5
+    waited=$(( waited + 5 ))
+  done
+  return 0
+}
+
+bounce_vt() {
+  local here there
+  here="$(current_vt)"
+  if ! there="$(free_vt)"; then
+    error "no free virtual terminal to bounce through"
+    return 1
+  fi
+  info "bouncing VT ${here} -> ${there} -> ${here}"
+  switch_vt "${there}"
+  sleep "${VT_DWELL_SECONDS}"
+  switch_vt "${here}"
+  sleep "${SETTLE_SECONDS}"
+}
+
+recover() {
+  local stuck attempt
+  stuck="$(wedged_outputs)"
+  if [[ -z "${stuck}" ]]; then
+    return 0
+  fi
+  if ! wait_for_unlock; then
+    warn "screen still locked, leaving $(echo "${stuck}" | oneline)alone"
+    return 1
+  fi
+  for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
+    warn "stuck at 0x0: $(echo "${stuck}" | oneline)(attempt ${attempt}/${MAX_ATTEMPTS})"
+    if ! bounce_vt; then
+      return 1
+    fi
+    stuck="$(wedged_outputs)"
+    if [[ -z "${stuck}" ]]; then
+      info "displays recovered"
+      notify "Displays recovered" "External monitors came back after the dock hotplug."
+      return 0
+    fi
+  done
+  error "still stuck: $(echo "${stuck}" | oneline)"
+  notify "Displays still black" "Run omarchy-display-recover now"
+  return 1
+}
+
+# --- commands ---------------------------------------------------------------
+
+cmd_check() {
+  local stuck
+  stuck="$(wedged_outputs)"
+  if [[ -z "${stuck}" ]]; then
+    info "all enabled outputs have a mode"
+    return 0
+  fi
+  echo "${stuck}"
+  return 1
+}
+
+cmd_now() {
+  recover
+}
+
+event_socket() {
+  echo "${XDG_RUNTIME_DIR}/hypr/${HYPRLAND_INSTANCE_SIGNATURE}/.socket2.sock"
+}
+
+handle_event() {
+  local now
+  now="$(date +%s)"
+  if (( now - last_attempt < COOLDOWN_SECONDS )); then
+    return 0
+  fi
+  last_attempt="${now}"
+  sleep "${SETTLE_SECONDS}"
+  if ! recover; then
+    return 0
+  fi
+}
+
+# One pass over the event socket. Returns when Hyprland closes it.
+follow_events() {
+  local sock line
+  sock="$(event_socket)"
+  if [[ ! -S "${sock}" ]]; then
+    return 1
+  fi
+  # Events arrive one line at a time for as long as the session lives, so this
+  # has to be a streaming read rather than a loop over finished output. Process
+  # substitution keeps the loop in this shell, which the cooldown depends on.
+  while read -r line; do
+    case "${line}" in
+      monitoradded*|monitorremoved*) handle_event ;;
+    esac
+  done < <(socat -u UNIX-CONNECT:"${sock}" -)
+}
+
+cmd_watch() {
+  if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
+    error "not inside a Hyprland session"
+    exit 1
+  fi
+  # Two watchers would both bounce the VT on one hotplug, so only let one run.
+  exec 9>"${XDG_RUNTIME_DIR}/omarchy-display-recover.lock"
+  if ! flock -n 9; then
+    error "another watcher already holds ${XDG_RUNTIME_DIR}/omarchy-display-recover.lock"
+    exit 1
+  fi
+  info "watching $(event_socket)"
+  # Recover anything already wedged when the watcher starts.
+  handle_event
+  while true; do
+    if ! follow_events; then
+      warn "event socket unavailable, retrying"
+    fi
+    sleep 5
+  done
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: omarchy-display-recover <command>
+
+Commands:
+  check   List outputs stuck at 0x0; exit 1 if there are any.
+  now     Recover stuck outputs immediately.
+  watch   Follow Hyprland's event socket and recover after every hotplug.
+USAGE
+}
+
+main() {
+  case "${1:-}" in
+    check) cmd_check ;;
+    now) cmd_now ;;
+    watch) cmd_watch ;;
+    ""|-h|--help) usage ;;
+    *)
+      error "unknown command: ${1}"
+      usage
+      exit 1
+      ;;
+  esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  main "$@"
+fi

@@ -59,11 +59,20 @@ o.window("chrome-calendar.google.com__calendar_u_0_r_tasks-Profile_2", {
 -- the focused monitor) or the connector name (see monitors.lua).
 local pos_workspace = "name:Lenovo Group Limited 0x41B5:5 silent"
 
+-- Hyprland creates a missing named workspace on whichever monitor has focus,
+-- so launching view.sh from the middle monitor put "eDP-1:5" there, and the
+-- laptop bar's slot 5 jumped across screens. Pin the name to the panel.
+hl.workspace_rule({
+    workspace = "name:Lenovo Group Limited 0x41B5:5",
+    monitor = "desc:Lenovo Group Limited 0x41B5",
+})
+
 -- The POS screen served by the pos-dev VM (./ign/vm/view.sh). Class only:
 -- virt-viewer maps its window before it knows which guest it is attached
 -- to, so neither `title` nor `initial_title` matches "pos-dev" in time.
--- Any other VM viewed with virt-viewer lands here too.
-o.window("^virt-viewer$", {
+-- Any other VM viewed with virt-viewer lands here too. view.sh runs it under
+-- XWayland, where the class is "Virt-viewer"; native Wayland says "virt-viewer".
+o.window("^[Vv]irt-viewer$", {
     name = "pos-vm-screen",
     workspace = pos_workspace,
 })

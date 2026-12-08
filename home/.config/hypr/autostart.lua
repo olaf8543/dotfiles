@@ -30,6 +30,13 @@ end
 -- bounces through a console VT, which releases the CRTC.
 o.exec_on_start(os.getenv("HOME") .. "/.local/bin/omarchy-display-recover watch")
 
+-- The omarchy bar stays hidden (bar-off) and parks above the screen by its own
+-- height. After a dock hotplug Hyprland can lay it out inside caelestia's top
+-- strip instead, leaving its 1px bottom edge as a line under the tabs on the
+-- externals. The watcher checks after each hotplug and re-parks it only when
+-- it overlaps a screen.
+o.exec_on_start(os.getenv("HOME") .. "/.local/bin/omarchy-bar-repark watch")
+
 -- Thumb buttons on the Elecom HUGE trackball. xremap grabs event9 only, so
 -- kanata keeps the keyboards and every other pointer is left alone. The three
 -- bindings live in ~/.config/xremap/config.yml, and --watch=config rereads that

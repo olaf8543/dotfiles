@@ -1,0 +1,167 @@
+#!/bin/bash
+# Re-park the hidden omarchy bar when a hotplug strands it on screen.
+#
+# With the bar-off flag set, omarchy-shell parks its bar by moving it up by its
+# own height. After the docked monitors come and go, Hyprland can lay that
+# surface out inside caelestia's reserved top strip instead, so it stops 34px
+# short and its 1px bottom edge shows as a line under the caelestia tabs.
+# Showing and hiding the bar again makes Hyprland place it from scratch.
+#
+#   check   list outputs where the hidden bar overlaps the screen; exit 1 if any
+#   now     re-park once if the bar is stranded (flashes the bar for a second)
+#   watch   follow Hyprland's event socket and re-park after every hotplug
+#
+# Run from anywhere:
+#
+#   omarchy-bar-repark check
+
+set -euo pipefail
+
+readonly RED=$'\e[31m'
+readonly YELLOW=$'\e[33m'
+readonly GREEN=$'\e[32m'
+readonly RESET=$'\e[0m'
+
+readonly BAR_OFF_FLAG="${HOME}/.local/state/omarchy/toggles/bar-off"
+# Longer than omarchy-display-recover's settle plus a VT bounce, so a wedged
+# monitor is back at its real size before this looks at it.
+readonly SETTLE_SECONDS=8
+# How long the bar stays shown, so the shell applies it before hiding again.
+readonly SHOWN_SECONDS=1
+
+info() {
+  echo "${GREEN}bar-repark${RESET} ${*}" >&2
+}
+
+warn() {
+  echo "${YELLOW}bar-repark${RESET} ${*}" >&2
+}
+
+error() {
+  echo "${RED}bar-repark${RESET} ${*}" >&2
+}
+
+# --- state ------------------------------------------------------------------
+
+# Outputs where an omarchy-bar layer intersects the monitor's logical box.
+# Layer geometry is logical, monitor width and height are physical pixels.
+stranded_outputs() {
+  local monitors layers
+  monitors="$(hyprctl monitors -j)"
+  layers="$(hyprctl layers -j)"
+  jq -rn --argjson monitors "${monitors}" --argjson layers "${layers}" '
+    $monitors[]
+    | . as $m
+    | ($m.width / $m.scale) as $w
+    | ($m.height / $m.scale) as $h
+    | $layers[$m.name].levels[]?[]
+    | select(.namespace == "omarchy-bar")
+    | select(.x < $m.x + $w and .x + .w > $m.x and .y < $m.y + $h and .y + .h > $m.y)
+    | $m.name
+  ' | sort -u
+}
+
+bar_hidden() {
+  [[ -f "${BAR_OFF_FLAG}" ]]
+}
+
+# --- actions ----------------------------------------------------------------
+
+repark() {
+  if ! bar_hidden; then
+    return 0
+  fi
+  local stranded
+  stranded="$(stranded_outputs | tr '\n' ' ')"
+  if [[ -z "${stranded}" ]]; then
+    return 0
+  fi
+  info "hidden bar stranded on ${stranded}; re-parking"
+  omarchy-toggle-bar off
+  sleep "${SHOWN_SECONDS}"
+  omarchy-toggle-bar on
+}
+
+# --- commands ---------------------------------------------------------------
+
+cmd_check() {
+  local stranded
+  stranded="$(stranded_outputs)"
+  if [[ -z "${stranded}" ]]; then
+    info "bar fully parked"
+    return 0
+  fi
+  echo "${stranded}"
+  return 1
+}
+
+cmd_now() {
+  repark
+}
+
+event_socket() {
+  echo "${XDG_RUNTIME_DIR}/hypr/${HYPRLAND_INSTANCE_SIGNATURE}/.socket2.sock"
+}
+
+# One pass over the event socket. Returns when Hyprland closes it.
+follow_events() {
+  local sock line
+  sock="$(event_socket)"
+  if [[ ! -S "${sock}" ]]; then
+    return 1
+  fi
+  # Events stream for as long as the session lives, so this has to read line by
+  # line rather than loop over finished output.
+  while read -r line; do
+    case "${line}" in
+      monitoradded*|monitorremoved*)
+        sleep "${SETTLE_SECONDS}"
+        repark
+        ;;
+    esac
+  done < <(socat -u UNIX-CONNECT:"${sock}" -)
+}
+
+cmd_watch() {
+  if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
+    error "not inside a Hyprland session"
+    exit 1
+  fi
+  exec 9>"${XDG_RUNTIME_DIR}/omarchy-bar-repark.lock"
+  if ! flock -n 9; then
+    error "another watcher already holds ${XDG_RUNTIME_DIR}/omarchy-bar-repark.lock"
+    exit 1
+  fi
+  info "watching $(event_socket)"
+  while true; do
+    if ! follow_events; then
+      warn "event socket unavailable, retrying"
+    fi
+    sleep 5
+  done
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: omarchy-bar-repark <command>
+
+Commands:
+  check   List outputs where the hidden bar overlaps the screen; exit 1 if any.
+  now     Re-park the bar once if it is stranded.
+  watch   Follow Hyprland's event socket and re-park after every hotplug.
+USAGE
+}
+
+main() {
+  case "${1:-}" in
+    check) cmd_check ;;
+    now) cmd_now ;;
+    watch) cmd_watch ;;
+    *)
+      usage
+      exit 2
+      ;;
+  esac
+}
+
+main "${@}"

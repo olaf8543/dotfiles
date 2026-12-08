@@ -78,6 +78,7 @@ link  .config/imv
 link  .config/nvtop
 link  .config/gtasks-tui
 link  .config/kanata.kbd
+link  .config/xremap
 
 # Copy: clipse writes clipboard history into its own config directory.
 copy  .config/clipse

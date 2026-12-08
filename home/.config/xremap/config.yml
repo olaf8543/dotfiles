@@ -1,0 +1,74 @@
+# Thumb buttons on the Elecom HUGE trackball (evdev name "Getech HUGE TrackBall").
+#
+# Start it with:
+#   xremap --device "Getech HUGE TrackBall" --mouse --watch=config,device \
+#          ~/.config/xremap/config.yml
+#
+# --watch=config reloads this file on save, so the edit-save-press loop is live.
+# Only the trackball is grabbed. The keyboard and every other pointer are
+# untouched, and so are the buttons not named below: left, right, middle, wheel
+# and wheel tilt all pass straight through.
+#
+# The three buttons, as evtest reported them:
+#   BTN_FORWARD  277  small thumb button, nearer the ball
+#   BTN_BACK     278  large thumb button
+#   BTN_TASK     279  button behind the ball (Elecom calls it Fn)
+#
+#
+# How to rebind
+# -------------
+# Change the value after the button name. The forms xremap accepts:
+#
+#   a single key      Escape        F13        KEY_MUTE       Delete
+#   a combo           C-c           M-Tab      Super-Shift-4
+#   keys in sequence  [C-a, C-c]
+#   a shell command   { launch: ["hyprctl", "dispatch", "killactive"] }
+#   nothing           comment the line out and the button keeps its normal job
+#
+# Modifier prefixes: C- ctrl, M- alt, Super- super/win, Shift- shift.
+# Key names come from evdev. Drop the KEY_ prefix if you like: KEY_F13 and F13
+# both work. Run `xremap --help` or press a key under evtest to find a name.
+#
+# Useful targets to steal from:
+#   C-c / C-v / C-z            copy, paste, undo
+#   C-w / C-S-t                close tab, reopen closed tab
+#   M-Left / M-Right           browser back and forward (what 277/278 do now)
+#   KEY_PLAYPAUSE              media play/pause
+#   KEY_MUTE                   mute
+#   Super-Escape               whatever you bound it to in hyprland.conf
+#   { launch: ["omarchy-menu"] }
+#   { launch: ["hyprctl", "dispatch", "togglefloating"] }
+#   { launch: ["hyprctl", "dispatch", "workspace", "e+1"] }
+
+keymap:
+  # ---------------------------------------------------------------------
+  # Everywhere. Edit these three lines.
+  # ---------------------------------------------------------------------
+  - name: Trackball thumb buttons
+    remap:
+      BTN_FORWARD: h
+      BTN_BACK: C-z
+      BTN_TASK: KEY_LEFTCTRL
+
+  # ---------------------------------------------------------------------
+  # Per-application overrides. The first matching block wins, so anything
+  # here beats the block above. Match on the Hyprland window class, which
+  # `hyprctl activewindow | grep class` prints for the focused window.
+  #
+  # Uncomment and edit to use. Both examples are off by default.
+  # ---------------------------------------------------------------------
+  # - name: Browsers keep back and forward
+  #   application:
+  #     only: [chromium, firefox, zen, brave-browser]
+  #   remap:
+  #     BTN_FORWARD: M-Right
+  #     BTN_BACK: M-Left
+  #     BTN_TASK: C-S-t
+
+  # - name: mpv
+  #   application:
+  #     only: [mpv]
+  #   remap:
+  #     BTN_FORWARD: KEY_SPACE
+  #     BTN_BACK: KEY_LEFT
+  #     BTN_TASK: KEY_F
