@@ -47,6 +47,7 @@ vim.opt.iskeyword:append("-") -- Treat dash as part of word
 vim.opt.path:append("**") -- Include subdirectories in search
 vim.opt.wildignore:append({ "*/node_modules/*" }) -- Ignore node_modules
 vim.opt.mouse = "" -- Disable mouse support
+vim.opt.clipboard = "unnamedplus" -- Yank, delete and paste go through the system clipboard
 
 -- Cursor settings
 vim.opt.guicursor =
