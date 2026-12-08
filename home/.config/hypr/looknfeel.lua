@@ -27,22 +27,15 @@ if not ok then
     }
 end
 
--- Caelestia's window decorations: a 1px border in the accent at 90% alpha, and
--- an inactive border so faint it reads as an edge rather than a frame.
-local active_border = "rgba(" .. scheme.primary .. "e6)"
-local inactive_border = "rgba(" .. scheme.onSurfaceVariant .. "11)"
+-- Window borders are the pre-caelestia ones: 2px, no shadow, and no colour
+-- override, so the active Omarchy theme's border colours apply.
 
 -- https://wiki.hypr.land/Configuring/Basics/Variables/#general
 hl.config({
     general = {
         gaps_in = 3,
         gaps_out = 6,
-        border_size = 1,
-
-        col = {
-            active_border = active_border,
-            inactive_border = inactive_border,
-        },
+        border_size = 2,
     },
 
     -- https://wiki.hypr.land/Configuring/Basics/Variables/#decoration
@@ -60,21 +53,11 @@ hl.config({
         },
 
         shadow = {
-            enabled = true,
-            range = 15,
-            render_power = 4,
-            color = "rgba(" .. scheme.inversePrimary .. "10)",
+            enabled = false,
         },
     },
 
     group = {
-        col = {
-            border_active = active_border,
-            border_inactive = inactive_border,
-            border_locked_active = active_border,
-            border_locked_inactive = inactive_border,
-        },
-
         groupbar = {
             font_family = "JetBrains Mono NF",
             font_size = 15,
@@ -125,7 +108,8 @@ hl.animation({ leaf = "fadeLayers", enabled = true, speed = 5, bezier = "standar
 hl.animation({ leaf = "windowsIn", enabled = true, speed = 5, bezier = "emphasizedDecel" })
 hl.animation({ leaf = "windowsOut", enabled = true, speed = 3, bezier = "emphasizedAccel" })
 hl.animation({ leaf = "windowsMove", enabled = true, speed = 6, bezier = "standard" })
-hl.animation({ leaf = "workspaces", enabled = true, speed = 5, bezier = "standard" })
+-- A quick fade instead of the default slide: switching swaps the view in place.
+hl.animation({ leaf = "workspaces", enabled = true, speed = 2, bezier = "standard", style = "fade" })
 
 hl.animation({
     leaf = "specialWorkspace",
@@ -147,3 +131,8 @@ hl.animation({ leaf = "fadeOut", enabled = true, speed = 6, bezier = "standard" 
 hl.animation({ leaf = "fadeLayersIn", enabled = true, speed = 5, bezier = "standard" })
 hl.animation({ leaf = "fadeLayersOut", enabled = true, speed = 5, bezier = "standard" })
 hl.animation({ leaf = "fadeSwitch", enabled = true, speed = 6, bezier = "standard" })
+
+-- Opt another application in to Omarchy's standard transparency.
+-- Find its class with: hyprctl clients
+-- o.transparent_window("my-app")
+-- o.transparent_window("my-app", "0.9 0.85") -- Custom active/inactive opacity.

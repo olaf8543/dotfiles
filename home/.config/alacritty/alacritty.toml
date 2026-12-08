@@ -16,7 +16,7 @@ size = 9
 padding.x = 14
 padding.y = 14
 decorations = "None"
-opacity = 0.7
+opacity = 0.9
 
 [keyboard]
 bindings = [
@@ -35,3 +35,24 @@ bindings = [
 
 [terminal.shell]
 program = "/usr/bin/fish"
+
+[hints]
+alphabet = "asdfghjklqwertyuiopzxcvbnm"
+
+# A custom hints list replaces alacritty's default, so the URL opener is restated here.
+[[hints.enabled]]
+regex = '(https?://|file:|mailto:|ssh:|git:)[^\u0000-\u001F\u007F-\u009F<>"\s{-}\^⟨⟩`\\]+'
+hyperlinks = true
+post_processing = true
+command = "xdg-open"
+binding = { key = "O", mods = "Control|Shift" }
+mouse = { enabled = true, mods = "Control" }
+
+# Label every URL and path on screen, copy the one picked.
+[[hints.enabled]]
+regex = 'https?://[^\s<>"]+|(~|\.{0,2}/)?[\w.@+-]*/[\w./@+-]+'
+hyperlinks = true
+post_processing = true
+action = "Copy"
+binding = { key = "S", mods = "Control|Shift" }
+mouse = { enabled = true, mods = "Control" }
