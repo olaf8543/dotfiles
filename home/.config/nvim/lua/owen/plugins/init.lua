@@ -31,8 +31,12 @@ vim.pack.add({
 	{ src = gh("stevearc/conform.nvim") },
 	{ src = gh("mfussenegger/nvim-lint") },
 	{ src = gh("nvim-treesitter/nvim-treesitter") },
+	-- Only for its textobjects.scm queries, which mini.ai's f, c and o read.
+	-- main matches nvim-treesitter's own branch.
+	{ src = gh("nvim-treesitter/nvim-treesitter-textobjects"), version = "main" },
 	{ src = gh("mks-h/treesitter-autoinstall.nvim") },
 	{ src = gh("nvim-mini/mini.pairs") },
+	{ src = gh("nvim-mini/mini.ai") },
 	{ src = gh("craftzdog/mini.diff"), version = "feat/grouping" },
 	{ src = gh("saghen/blink.cmp"), version = vim.version.range("^1") },
 	{ src = gh("folke/todo-comments.nvim") },

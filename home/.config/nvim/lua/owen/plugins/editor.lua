@@ -63,6 +63,103 @@ require("blink.cmp").setup({
 	},
 })
 
+--- The `g` text object: the whole buffer, so `yag` yanks the file. `ig` skips
+--- blank lines at the top and bottom. Linewise, so a put lands as whole lines.
+---@param ai_type "a"|"i"
+local function whole_buffer(ai_type)
+	local first, last = 1, vim.fn.line("$")
+	if ai_type == "i" then
+		first, last = vim.fn.nextnonblank(first), vim.fn.prevnonblank(last)
+		if first == 0 then
+			-- An all-blank buffer has nothing inside it.
+			return { from = { line = 1, col = 1 } }
+		end
+	end
+	local last_col = math.max(vim.fn.getline(last):len(), 1)
+	return { from = { line = first, col = 1 }, to = { line = last, col = last_col }, vis_mode = "V" }
+end
+
+-- Text objects: cib, diq, daa and friends. n_lines matches LazyVim, so a
+-- pair 500 lines away still counts. The custom set is LazyVim's. f, c and o
+-- read the textobjects.scm queries that nvim-treesitter-textobjects ships.
+local ai = require("mini.ai")
+ai.setup({
+	n_lines = 500,
+	custom_textobjects = {
+		o = ai.gen_spec.treesitter({
+			a = { "@block.outer", "@conditional.outer", "@loop.outer" },
+			i = { "@block.inner", "@conditional.inner", "@loop.inner" },
+		}),
+		f = ai.gen_spec.treesitter({ a = "@function.outer", i = "@function.inner" }),
+		c = ai.gen_spec.treesitter({ a = "@class.outer", i = "@class.inner" }),
+		t = { "<([%p%w]-)%f[^<%w][^<>]->.-</%1>", "^<.->().*()</[^/]->$" },
+		d = { "%f[%d]%d+" },
+		-- One word of camelCase or snake_case.
+		e = {
+			{ "%u[%l%d]+%f[^%l%d]", "%f[%S][%l%d]+%f[^%l%d]", "%f[%P][%l%d]+%f[^%l%d]", "^[%l%d]+%f[^%l%d]" },
+			"^().*()$",
+		},
+		g = whole_buffer,
+		-- A function call, since f now means a definition. U stops the
+		-- name at a dot, so in foo.bar(x) it takes bar(x) alone.
+		u = ai.gen_spec.function_call(),
+		U = ai.gen_spec.function_call({ name_pattern = "[%w_]" }),
+	},
+})
+
+-- which-key labels for every text object, built-in and custom, under each
+-- of mini.ai's prefixes: a, i, and the next/last forms an, in, al, il.
+local text_objects = {
+	{ " ", "whitespace" },
+	{ '"', '" string' },
+	{ "'", "' string" },
+	{ "`", "` string" },
+	{ "q", "quote `\"'" },
+	{ "(", "() block" },
+	{ ")", "() block with ws" },
+	{ "[", "[] block" },
+	{ "]", "[] block with ws" },
+	{ "{", "{} block" },
+	{ "}", "{} block with ws" },
+	{ "<", "<> block" },
+	{ ">", "<> block with ws" },
+	{ "b", ")]} block" },
+	{ "_", "underscore" },
+	{ "?", "user prompt" },
+	{ "a", "argument" },
+	{ "c", "class" },
+	{ "d", "digits" },
+	{ "e", "camelCase / snake_case word" },
+	{ "f", "function" },
+	{ "g", "entire file" },
+	{ "i", "indent" },
+	{ "o", "block, conditional, loop" },
+	{ "t", "tag" },
+	{ "u", "function call" },
+	{ "U", "function call, no dot" },
+}
+local text_object_prefixes = {
+	a = "around",
+	i = "inside",
+	an = "around next",
+	["in"] = "inside next",
+	al = "around last",
+	il = "inside last",
+}
+local text_object_spec = { mode = { "o", "x" } }
+for prefix, group in pairs(text_object_prefixes) do
+	table.insert(text_object_spec, { prefix, group = group })
+	for _, object in ipairs(text_objects) do
+		local key, desc = object[1], object[2]
+		if prefix:sub(1, 1) == "i" then
+			-- "with ws" only changes the around form.
+			desc = desc:gsub(" with ws$", "")
+		end
+		table.insert(text_object_spec, { prefix .. key, desc = desc })
+	end
+end
+require("which-key").add(text_object_spec, { notify = false })
+
 require("mini.pairs").setup({
 	modes = { insert = true, command = true, terminal = false },
 })

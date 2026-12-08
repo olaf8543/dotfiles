@@ -32,6 +32,11 @@ wherever I already had one. Pause after any prefix (`<leader>`, `;`, `s`, `g`,
 | `<C-a>`              | n    | Select all                                  |
 | `<C-c>`              | n, i | Color picker                                |
 | `ys` / `ds` / `cs`   | n    | Add / delete / change surround              |
+| `ib` / `ab`          | o, x | Inside / around any bracket (mini.ai)       |
+| `iq` / `aq`          | o, x | Inside / around any quote (mini.ai)         |
+| `ia` / `iu` / `it`   | o, x | Argument / function call / tag (mini.ai)    |
+| `if` / `ic` / `io`   | o, x | Function / class / block or loop (mini.ai)  |
+| `id` / `ie` / `ig`   | o, x | Digits / camelCase part / file (mini.ai)    |
 
 ## Windows, tabs, buffers
 
