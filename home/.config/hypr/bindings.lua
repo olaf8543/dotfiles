@@ -222,3 +222,12 @@ hl.unbind("switch:on:Lid Switch")
 o.bind("SUPER + CTRL + L", "Lock system", caelestia_lock)
 o.bind("switch:on:Lid Switch", nil, os.getenv("HOME") .. "/.local/bin/omarchy-caelestia-lid-close",
     { locked = true })
+
+-- Dictation keys from before Alt + Space and Right Alt became the defaults.
+-- Remove these lines to give the keys back to applications.
+-- Omarchy 4.5 binds ALT + SPACE to dictation; apps use that key here.
+hl.unbind("ALT + SPACE")
+if o.dictation_installed and o.dictation_installed() then
+  o.rebind("SUPER + CTRL + X", "Toggle dictation", "omarchy-dictation toggle")
+  o.bind_hold("F9", "Start dictation (push-to-talk)", "omarchy-dictation start", "Stop dictation (push-to-talk)", "omarchy-dictation stop")
+end

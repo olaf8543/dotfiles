@@ -284,10 +284,12 @@
                 "suspend"
             ],
             "reboot": [
-                "omarchy-system-reboot"
+                "omarchy-system",
+                "reboot"
             ],
             "shutdown": [
-                "omarchy-system-shutdown"
+                "omarchy-system",
+                "shutdown"
             ]
         },
         "icons": {

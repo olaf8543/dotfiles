@@ -1,14 +1,25 @@
 {
-  "version": 1,
-  "idle": {
-    "screensaver": 150,
-    "lock": 2000000
-  },
   "bar": {
-    "position": "top",
-    "transparent": false,
-    "centerAnchor": "omarchy.clock",
     "layout": {
+      "center": [
+        {
+          "id": "omarchy.indicators"
+        },
+        {
+          "format": "dddd h:mm AP",
+          "formatAlt": "d MMMM 'W'ww yyyy",
+          "hiddenCalendars": [],
+          "id": "tmn73.calendar"
+        },
+        {
+          "id": "omarchy.weather"
+        },
+        {
+          "id": "omarchy.system-update"
+        }
+      ],
+      "centerBegin": [],
+      "centerEnd": [],
       "left": [
         {
           "id": "omarchy.menu"
@@ -20,36 +31,44 @@
           "id": "io.github.gardnmi.window-shelf"
         }
       ],
-      "center": [
+      "right": [
         {
-          "id": "omarchy.indicators"
+          "id": "omarchy.tray"
         },
         {
           "id": "omarchy.keyboard-layout"
         },
         {
-          "id": "tmn73.calendar",
-          "hiddenCalendars": [],
-          "format": "dddd h:mm AP",
-          "formatAlt": "d MMMM 'W'ww yyyy"
-        },
-        {
-          "id": "omarchy.weather"
-        },
-        {
-          "id": "omarchy.system-update"
-        }
-      ],
-      "right": [
-        {
-          "id": "oh.hover-popouts",
-          "openDelay": 80,
-          "closeDelay": 320,
           "animate": true,
-          "debug": true
+          "closeDelay": 320,
+          "debug": true,
+          "id": "oh.hover-popouts",
+          "openDelay": 80
         },
         {
-          "id": "omarchy.tray"
+          "cities": [
+            {
+              "name": "New York",
+              "zone": "America/New_York"
+            },
+            {
+              "name": "London",
+              "zone": "Europe/London"
+            },
+            {
+              "name": "Dubai",
+              "zone": "Asia/Dubai"
+            },
+            {
+              "name": "Tokyo",
+              "zone": "Asia/Tokyo"
+            },
+            {
+              "name": "Los Angeles",
+              "zone": "America/Los_Angeles"
+            }
+          ],
+          "id": "omarchy.elsewhen"
         },
         {
           "id": "better.displays"
@@ -61,7 +80,12 @@
           "id": "pnkm0nk.omodoro"
         },
         {
-          "id": "omarchy.agents"
+          "id": "omarchy.agents",
+          "providers": {
+            "agy": {
+              "enabled": false
+            }
+          }
         },
         {
           "id": "omarchy.bluetooth"
@@ -78,13 +102,28 @@
         {
           "id": "omarchy.power"
         }
-      ]
-    }
+      ],
+      "tray": []
+    },
+    "position": "top",
+    "transparent": false
   },
-  "plugins": [],
   "disabledPlugins": [
     "omarchy.notifications",
     "omarchy.osd",
     "omarchy.lock"
-  ]
+  ],
+  "dock": {
+    "visibility": "off"
+  },
+  "idle": {
+    "lock": 2000000,
+    "screensaver": 150
+  },
+  "plugins": [
+    {
+      "id": "io.voxtype.settings"
+    }
+  ],
+  "version": 1
 }
