@@ -81,8 +81,18 @@ Singleton {
         return monitors.values.map(e => e.name);
     }
 
+    // Hyprland.monitorFor() captures no dependency when it comes up empty, so a
+    // binding that calls it during the gap a hotplug opens -- Qt already has the
+    // new wl_output, Hyprland's monitor list has not refreshed yet -- freezes at
+    // null for the life of that binding, and that screen never gets a monitor
+    // again. Reading the model first gives every caller something that changes
+    // when the monitor set does, so a null heals on the next refresh. A
+    // wl_output's name is the connector name, which is what Hyprland keys a
+    // monitor by.
     function monitorFor(screen: ShellScreen): HyprlandMonitor {
-        return Hyprland.monitorFor(screen);
+        if (!screen)
+            return null;
+        return monitors.values.find(m => m.name === screen.name) ?? Hyprland.monitorFor(screen);
     }
 
     function toplevelsForWs(ws: int): list<HyprlandToplevel> {
