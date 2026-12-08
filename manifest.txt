@@ -60,6 +60,16 @@ link  .config/starship.toml
 link  .config/tmux
 link  .XCompose
 
+# --- herdr, the multiplexer that took over from tmux -------------------------------
+# The hand-edited paths only, not the directory around them: herdr writes two
+# logs, two sockets, session.json, release-notes.json and its plugin registry
+# into the same place. plugins/config is herdr's own copy of the plugin, not the
+# one it runs.
+link  .config/herdr/config.toml
+link  .config/herdr/float
+link  .config/herdr/plugins/tab-picker
+link  .config/herdr/plugins/zoxide-jump
+
 # --- Editors -------------------------------------------------------------------------
 link  .config/nvim
 

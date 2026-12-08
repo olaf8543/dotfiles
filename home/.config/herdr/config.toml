@@ -136,3 +136,11 @@ key = "prefix+o"
 type = "pane"
 command = "exec \"$HOME/.config/herdr/transcript/transcript.sh\""
 description = "agent transcript"
+
+# Fork the focused pane's Claude session into a new pane split to its right.
+# prefix+b is herdr's default sidebar toggle, so this takes the shifted key.
+[[keys.command]]
+key = "prefix+shift+b"
+type = "shell"
+command = "exec \"$HOME/.config/herdr/fork/fork.sh\""
+description = "fork claude"

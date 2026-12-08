@@ -144,6 +144,11 @@ means diffing against upstream yourself. There is no merge path set up.
   right here, just gitignored. Each machine keeps its own and never commits it.
 - Build output, caches, and the `*.bak.<timestamp>` files this machine has
   accumulated.
+- herdr's runtime state. Two logs, two sockets, `session.json`,
+  `release-notes.json` and the `plugins.json` registry all sit in the same
+  directory as the config, so `manifest.txt` links the three hand-edited paths
+  under `~/.config/herdr` rather than the directory around them.
+  `docs/MANUAL.md` says how to register the tab-picker plugin again.
 - `~/Projects/gtasks`, the Rust CLI behind the tasks panel. It is its own repo;
   `docs/MANUAL.md` says how to get it back.
 

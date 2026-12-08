@@ -90,6 +90,12 @@ it. The first run walks the Google auth flow.
   card is already covered.
 - **Weather.** Set `services.weatherLocation` in
   `~/.config/caelestia/shell.json` if auto-location does not resolve.
+- **herdr plugins.** `tab-picker` and `zoxide-jump` are tracked and linked, but
+  herdr's registry, `~/.config/herdr/plugins.json`, is not: it records absolute
+  paths and herdr rewrites it. Register each one once with
+  `herdr plugin link ~/.config/herdr/plugins/<name>`, then check them with
+  `herdr plugin list`. Until `zoxide-jump` is registered, yazi's `z` opens its
+  built-in full-screen zoxide picker instead of the popup.
 - **Fingerprint.** `omarchy setup security fingerprint`.
 - **Hibernation.** Off by default and broken out of the box on this hardware.
   `./system/optional/hibernate-resume-order.sh` fixes it; read the header first.

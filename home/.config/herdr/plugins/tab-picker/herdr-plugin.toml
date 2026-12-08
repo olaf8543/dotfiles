@@ -1,0 +1,31 @@
+id = "tab-picker"
+name = "Tab Picker"
+version = "0.1.0"
+min_herdr_version = "0.8.0"
+description = "Fuzzy-find any tab in the session and jump to it"
+platforms = ["linux", "macos"]
+
+# The picker itself: a session-modal popup running fzf over every tab.
+[[panes]]
+id = "picker"
+title = "Find tab"
+placement = "popup"
+width = "60%"
+height = "50%"
+command = ["/home/oh/.config/herdr/plugins/tab-picker/pick-tab.sh"]
+
+# Keybindable entry point; config.toml binds prefix+f to "tab-picker.open".
+[[actions]]
+id = "open"
+title = "Find tab"
+contexts = ["workspace"]
+command = [
+  "herdr",
+  "plugin",
+  "pane",
+  "open",
+  "--plugin",
+  "tab-picker",
+  "--entrypoint",
+  "picker",
+]

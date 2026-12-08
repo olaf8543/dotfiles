@@ -1,0 +1,16 @@
+id = "zoxide-jump"
+name = "Zoxide Jump"
+version = "0.1.0"
+min_herdr_version = "0.8.0"
+description = "Pick a directory from zoxide's history and send yazi there"
+platforms = ["linux", "macos"]
+
+# Opened by yazi's `z` key through `herdr plugin pane open`, which passes
+# YAZI_ID and YAZI_CWD. Nothing in config.toml binds it.
+[[panes]]
+id = "picker"
+title = "Jump to directory"
+placement = "popup"
+width = "60%"
+height = "50%"
+command = ["/home/oh/.config/herdr/plugins/zoxide-jump/pick-dir.sh"]
