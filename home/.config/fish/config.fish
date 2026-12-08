@@ -27,8 +27,7 @@ if status is-interactive
     alias lta "lt --long -a"
     alias lg lazygit # lazy ahh mf
     alias ghd gh-dash # lazy ahh mf
-    alias cc claude # lazy ahh mf
-    alias ccy "claude --dangerously-skip-permissions" # lazy ahh mf
+    alias cc "claude --dangerously-skip-permissions --system-prompt-file $HOME/.claude/minimal-system-prompt.md" # lazy ahh mf; minimal prompt trial
 
     # Abbreviations
 

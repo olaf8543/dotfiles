@@ -50,3 +50,11 @@ o.exec_on_start(os.getenv("HOME") .. "/.local/bin/omarchy-display-recover watch"
 if o.cmd_present("xremap") then
     o.exec_on_start([[xremap --device "Getech HUGE TrackBall" --mouse --watch=config,device ~/.config/xremap/config.yml]])
 end
+
+-- Claude desktop app, kept running only so its Remote Control environment for
+-- ~/Work stays online. The "Daily standup (laptop)" cloud scheduled task runs
+-- in that environment and fails with ENVIRONMENT_UNAVAILABLE whenever the app
+-- is closed. The window goes to a hidden special workspace (window-rules.lua).
+if o.cmd_present("claude-desktop") then
+    o.launch_on_start("claude-desktop")
+end

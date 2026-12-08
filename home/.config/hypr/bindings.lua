@@ -66,6 +66,9 @@ o.bind("SUPER + SLASH", "Keybindings menu", "omarchy-menu-keybindings")
 
 -- Applications.
 o.bind("SUPER + B", "Browser", "omarchy-launch-browser")
+-- Zen on the "claude" profile, the one the zen MCP server drives. Focuses the
+-- open window if there is one.
+o.bind("SUPER + SHIFT + B", "Zen for Claude", { launch = "zen-claude.desktop", focus = "^zen-claude$" })
 o.bind("SUPER + E", "Yazi", "omarchy-launch-tui --app-id=org.omarchy.yazi yazi")
 o.bind("SUPER + N", "Notes", { launch = "obsidian", focus = "^obsidian$" })
 o.bind("SUPER + SHIFT + E", "File manager", { omarchy = "nautilus" })
@@ -131,7 +134,6 @@ o.bind("SUPER + SHIFT + SPACE", "Omarchy menu", caelestia_ipc .. "menu toggle ro
 -- above. Each opens the caelestia nexus page as a detached popout (Esc or
 -- focus loss closes it).
 o.bind("SUPER + SHIFT + A", "Audio", caelestia_ipc .. "popouts toggle audio")
-o.bind("SUPER + SHIFT + B", "Bluetooth", caelestia_ipc .. "popouts toggle bluetooth")
 o.bind("SUPER + SHIFT + W", "Wifi", caelestia_ipc .. "popouts toggle network")
 
 -- Equaliser. A face of the caelestia OSD rather than a nexus page, so it opens

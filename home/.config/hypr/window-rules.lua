@@ -137,3 +137,13 @@ hl.layer_rule({ match = { namespace = "caelestia-(drawers|background)" }, animat
 hl.layer_rule({ match = { namespace = "hyprpicker" }, animation = "fade" })
 hl.layer_rule({ match = { namespace = "wayfreeze" }, animation = "fade" })
 hl.layer_rule({ match = { namespace = "logout_dialog" }, animation = "fade" })
+
+-- The Claude desktop app starts at login (autostart.lua) only to serve the
+-- standup's Remote Control environment, so its window opens on a hidden
+-- special workspace. `silent` keeps focus where it is. Show it with
+-- `hyprctl dispatch 'hl.dsp.workspace.toggle_special("claude-desktop")'`. Every window of
+-- this class lands there, a sign-in prompt included.
+o.window("^com\\.anthropic\\.Claude$", {
+    name = "claude-desktop-hidden",
+    workspace = "special:claude-desktop silent",
+})

@@ -6,3 +6,7 @@ prompt.txt
 **/.env
 **/.claude/
 **/.agents/
+**/.scratch/
+**/.vibe-wise/
+
+**/.claude/settings.local.json
