@@ -11,7 +11,12 @@ Item {
 
     implicitWidth: layout.implicitWidth > 800 ? layout.implicitWidth : 840
     implicitHeight: layout.implicitHeight
-    Component.onCompleted: Weather.reload()
+    // Built once and kept, disabled while closed, so refresh on every open
+    // rather than on creation.
+    onEnabledChanged: {
+        if (enabled)
+            Weather.reload();
+    }
 
     ColumnLayout {
         id: layout

@@ -24,6 +24,7 @@ Item {
     required property ShellScreen screen
     required property ScreenState screenState
     required property Bar.BarWrapper bar
+    required property Bar.TabBar tabs
     required property real borderThickness
 
     readonly property alias osd: osd
@@ -62,8 +63,12 @@ Item {
     // ground of its own instead: see modules/bar/popouts/ClipWrapper.qml.
     readonly property bool popoutOverPanel: !popouts.isDetached && panelsUnderPopouts.some(p => root.overlaps(popoutsWrapper, p))
 
+    // Empty counts as apart: a closed drawer on the right edge folds to no
+    // width but stays visible, and a popout hanging from the right tab would
+    // otherwise land on the OSD and the session drawer while both are shut.
     function overlaps(a: Item, b: Item): bool {
-        return a.visible && b.visible && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+        const empty = item => !item.visible || item.width <= 0 || item.height <= 0;
+        return !empty(a) && !empty(b) && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
     }
 
     // The sideways dodge a centred panel takes to clear the reserved column:
@@ -77,6 +82,10 @@ Item {
     anchors.fill: parent
     anchors.margins: borderThickness
     anchors.leftMargin: bar.implicitWidth
+    // Below the tabs, in the tabs layout, so the notifications, the sidebar
+    // and the messages column start under the right one instead of behind
+    // it. The dashboard is the exception: it reaches back up to the border.
+    anchors.topMargin: borderThickness + tabs.depth
 
     Item {
         id: osdWrapper
@@ -171,10 +180,16 @@ Item {
         id: dashboard
 
         screenState: root.screenState
-
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.horizontalCenterOffset: root.centreDodge(dashboard)
-        anchors.top: parent.top
+        // In the tabs layout the dashboard grows out of the centre tab rather
+        // than dropping below it. The tab sits the tabs' depth above this
+        // item, its top on the border, and the dashboard's top stays there.
+        island: root.tabs.active
+        origin: Qt.rect(root.tabs.centreTab.x - root.bar.implicitWidth, -root.tabs.depth, root.tabs.centreTab.width, root.tabs.depth)
+        // Centred, dodging the messages column like every centred panel. In
+        // the tabs layout a wide tab (media, performance) reaches over the
+        // side tabs rather than pushing it off centre: it covers them until
+        // it closes (see TabBar.underDashboard).
+        restingX: Math.round((root.width - dashboard.implicitWidth) / 2 + root.centreDodge(dashboard))
     }
 
     TasksPanel.Wrapper {
@@ -228,6 +243,8 @@ Item {
         screen: root.screen
         borderThickness: root.borderThickness
         overPanel: root.popoutOverPanel
+        fromTop: root.tabs.active
+        room: root.tabs.popoutRoom
     }
 
     Utilities.Wrapper {

@@ -19,6 +19,18 @@ Singleton {
     readonly property list<NotifData> popups: list.filter(n => n.popup)
     property alias dnd: props.dnd
 
+    // In the tabs layout a popup is a tab in the gap left of the right tab
+    // (see modules/bar/TabBar.qml), and they take turns: the oldest popup
+    // still up shows and the rest wait. Its expiry starts counting only once
+    // it shows, and a critical one stays until dismissed.
+    readonly property bool queued: GlobalConfig.bar.layout === BarLayout.Tabs
+    readonly property NotifData head: {
+        if (!queued)
+            return null;
+        const waiting = popups.filter(n => !n.closed);
+        return waiting.length > 0 ? waiting[waiting.length - 1] : null;
+    }
+
     property bool loaded
 
     function hasFullscreen(): bool {
@@ -45,6 +57,11 @@ Singleton {
             Toaster.toast(qsTr("Do not disturb enabled"), qsTr("Popup notifications are now disabled"), "do_not_disturb_on");
         else
             Toaster.toast(qsTr("Do not disturb disabled"), qsTr("Popup notifications are now enabled"), "do_not_disturb_off");
+    }
+
+    onHeadChanged: {
+        if (head && head.urgency !== NotificationUrgency.Critical)
+            head.timer.restart();
     }
 
     onListChanged: {
@@ -157,8 +174,9 @@ Singleton {
         }
 
         // Omarchy compatibility: the SUPER+comma keybind family targets these.
+        // Queued, the one showing is the one to dismiss.
         function dismissOne(): void {
-            const newest = root.popups[0];
+            const newest = root.queued ? root.head : root.popups[0];
             if (newest)
                 newest.popup = false;
         }

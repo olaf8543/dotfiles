@@ -15,6 +15,11 @@ Item {
 
     required property ShellScreen screen
     required property real offsetScale
+    // Dropping out of a tab rather than the vertical bar (see ClipWrapper.qml),
+    // which swaps the axis that may animate while the popout is folded away.
+    property bool fromTop
+    // The widest the popout may grow (see PopoutState.room).
+    property real room: Infinity
 
     readonly property alias content: content
     readonly property alias winfo: winfo
@@ -87,6 +92,7 @@ Item {
     PopoutState {
         id: popoutState
 
+        room: root.room
         onDetachRequested: mode => root.detach(mode)
     }
 
@@ -152,6 +158,8 @@ Item {
     }
 
     Behavior on implicitWidth {
+        enabled: !root.fromTop || root.offsetScale < 1
+
         Anim {
             duration: root.animLength
             easing: root.animCurve
@@ -159,7 +167,7 @@ Item {
     }
 
     Behavior on implicitHeight {
-        enabled: root.offsetScale < 1
+        enabled: root.fromTop || root.offsetScale < 1
 
         Anim {
             duration: root.animLength

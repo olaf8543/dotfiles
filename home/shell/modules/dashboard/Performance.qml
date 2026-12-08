@@ -71,6 +71,8 @@ Item {
                     active: Config.dashboard.performance.showCpu
 
                     sourceComponent: HeroCard {
+                        id: cpuHero
+
                         icon: "memory"
                         label: qsTr("CPU")
                         subLabel: Cpu.name
@@ -79,7 +81,7 @@ Item {
                         accent: Colours.palette.m3primary
 
                         ServiceRef {
-                            service: Cpu
+                            service: cpuHero.enabled ? Cpu : null
                         }
                     }
                 }
@@ -90,6 +92,8 @@ Item {
                     active: Config.dashboard.performance.showGpu && Gpu.type !== GpuType.None
 
                     sourceComponent: HeroCard {
+                        id: gpuHero
+
                         icon: "desktop_windows"
                         label: qsTr("GPU")
                         subLabel: Gpu.name
@@ -98,7 +102,7 @@ Item {
                         accent: Colours.palette.m3secondary
 
                         ServiceRef {
-                            service: Gpu
+                            service: gpuHero.enabled ? Gpu : null
                         }
                     }
                 }

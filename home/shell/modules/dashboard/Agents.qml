@@ -27,7 +27,10 @@ Item {
     implicitHeight: placeholder.active ? placeholder.implicitHeight + Tokens.padding.extraLarge * 2 : content.implicitHeight
 
     // Limits go stale fastest, and the probe is cheap and rate limited.
-    Component.onCompleted: AgentUsage.refresh("limits")
+    onEnabledChanged: {
+        if (enabled)
+            AgentUsage.refresh("limits");
+    }
 
     Loader {
         id: placeholder

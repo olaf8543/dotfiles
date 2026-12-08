@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import Quickshell
 import Caelestia.Config
 import qs.components
 import qs.components.controls
@@ -76,14 +77,18 @@ StyledRect {
                 Layout.fillWidth: true
             }
 
+            // Keyed by id, so a usage file reloading rebuilds no chips.
             Repeater {
-                model: root.providers
+                model: ScriptModel {
+                    values: root.providers.map(provider => provider.id)
+                }
 
                 delegate: IconTextButton {
                     id: chip
 
                     required property int index
-                    required property var modelData
+                    required property string modelData
+                    readonly property var provider: root.providers[index] ?? null
 
                     type: ButtonBase.Tonal
                     checked: chip.index === root.selectedIndex
@@ -92,13 +97,13 @@ StyledRect {
                     // Tonal's own secondary green is the odd one out.
                     activeColour: Colours.palette.m3primary
                     activeOnColour: Colours.palette.m3onPrimary
-                    icon: AgentUsage.providerIcon(chip.modelData.id)
-                    text: chip.modelData.name ?? chip.modelData.id
+                    icon: AgentUsage.providerIcon(chip.modelData)
+                    text: chip.provider?.name ?? chip.modelData
                     visible: root.providers.length > 1
 
                     // A provider with a brand mark shows it instead of `icon`.
                     iconItem: ProviderLogo {
-                        providerId: chip.modelData.id
+                        providerId: chip.modelData
                         color: chip.onColour
                         fontStyle: chip.iconLabel.font
                     }

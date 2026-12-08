@@ -16,7 +16,7 @@ StyledRect {
     implicitHeight: Tokens.sizes.dashboard.perfNetworkCardHeight
 
     ServiceRef {
-        service: NetworkUsage
+        service: root.enabled ? NetworkUsage : null
     }
 
     ColumnLayout {

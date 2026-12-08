@@ -44,11 +44,15 @@ RadioButton {
         }
     }
 
+    // Cut short rather than overflowing when the button is held narrower
+    // than its label, as a popout with little room does with a long name.
     contentItem: StyledText {
         text: root.text
         font: root.font
+        elide: Text.ElideRight
         anchors.verticalCenter: parent.verticalCenter
         anchors.left: outerCircle.right
+        anchors.right: parent.right
         anchors.leftMargin: Tokens.spacing.medium
     }
 }

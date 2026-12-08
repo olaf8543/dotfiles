@@ -184,6 +184,8 @@ Item {
                     anchors.centerIn: parent
                     implicitSize: Math.round(Tokens.sizes.dashboard.mediaSectionWidth / 5)
                     containsIcon: true // This removes the pentagon, which is not centered
+                    // The dashboard is kept while closed, disabled.
+                    animated: shape.enabled
                 }
             }
 

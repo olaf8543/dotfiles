@@ -209,6 +209,23 @@ void BlobRect::setBottomRightRadius(qreal r) {
     }
 }
 
+qreal BlobRect::sideWallSmoothingProperty() const {
+    return m_sideWallSmoothing;
+}
+
+void BlobRect::setSideWallSmoothing(qreal s) {
+    if (!qFuzzyCompare(m_sideWallSmoothing, s)) {
+        m_sideWallSmoothing = s;
+        emit sideWallSmoothingChanged();
+        if (m_group)
+            m_group->markDirty();
+    }
+}
+
+float BlobRect::sideWallSmoothing() const {
+    return static_cast<float>(m_sideWallSmoothing);
+}
+
 void BlobRect::cornerRadii(float out[4]) const {
     const auto maxR = static_cast<float>(std::min(width(), height())) * 0.5f;
     const auto base = std::min(static_cast<float>(m_radius), maxR);

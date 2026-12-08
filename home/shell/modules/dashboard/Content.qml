@@ -52,8 +52,8 @@ Item {
         return allTabs.filter(tab => tab.enabled);
     }
 
-    // The open tab. This item is built when the drawer opens and destroyed
-    // when it closes, so the dashboard always comes up on the first tab.
+    // The open tab. The dashboard is built once and kept while closed (see
+    // Wrapper.qml), so it comes back on the tab it was closed on.
     property int currentTab
 
     readonly property real nonAnimWidth: view.implicitWidth + viewWrapper.anchors.margins * 2
@@ -80,7 +80,10 @@ Item {
     implicitWidth: nonAnimWidth
     implicitHeight: nonAnimHeight
 
-    Component.onCompleted: takeKeyboard()
+    onEnabledChanged: {
+        if (enabled)
+            takeKeyboard();
+    }
 
     Keys.onEscapePressed: screenState.dashboard = false
     Keys.onLeftPressed: stepTab(-1)
@@ -148,15 +151,33 @@ Item {
 
             readonly property real currentItemX: currentItem?.x ?? 0
 
+            // The tab contentX last settled on, so a geometry change can be
+            // told apart from a tab change.
+            property Item shownItem: null
+
+            // Set for the length of one contentX write that must land without
+            // the slide.
+            property bool snapContentX: false
+
             // Flickable clamps contentX itself while the row layout settles,
             // and that write comes from C++, which drops a declarative
             // binding: the view then stays parked between two tabs while the
             // tab bar still reports the current one. Assert the position on
             // every geometry change instead of binding it.
+            //
+            // A tab change slides, and so does any correction while that
+            // slide is still running. Any other correction snaps: the tabs
+            // before this one size to their content (a CPU reading, a usage
+            // line), so one of them resizing shifts this tab sideways while
+            // it sits still, and sliding after it reads as jitter.
             function showCurrentTab(): void {
                 if (dragging || moving)
                     return;
+                const tabChanged = currentItem !== shownItem;
+                shownItem = currentItem;
+                snapContentX = !tabChanged && !contentXAnim.running;
                 contentX = currentItemX;
+                snapContentX = false;
             }
 
             anchors.fill: parent
@@ -215,12 +236,25 @@ Item {
                     // resident by the time a swipe or a tab click reaches them.
                     // Building all five synchronously stalled the GUI thread
                     // for 120-220ms before the drawer could move at all.
+                    // Only the open tab is live and only the tabs in view are
+                    // drawn. The view is one offscreen texture (the
+                    // ClippingRectangle), so a tab drawn off to the side still
+                    // costs a redraw of it whenever anything in it changes,
+                    // and a live one starts its feeds the moment the
+                    // dashboard opens: the performance cards' readers held up
+                    // the first frame of the growth by up to 60ms on a tab
+                    // nobody was looking at. Faded out rather than hidden, so
+                    // the row keeps its layout.
                     delegate: Loader {
                         required property int index
                         required property var modelData
 
+                        readonly property bool inView: x < view.contentX + view.width && x + width > view.contentX
+
                         Layout.alignment: Qt.AlignTop
 
+                        enabled: index === view.currentIndex
+                        opacity: inView ? 1 : 0
                         asynchronous: index !== view.currentIndex
                         sourceComponent: modelData.component
                     }
@@ -262,7 +296,11 @@ Item {
             }
 
             Behavior on contentX {
-                Anim {}
+                enabled: !view.snapContentX
+
+                Anim {
+                    id: contentXAnim
+                }
             }
         }
     }

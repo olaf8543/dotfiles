@@ -42,7 +42,7 @@ Item {
 
     Timer {
         interval: 30000
-        running: root.visible && !!root.limit
+        running: root.enabled && !!root.limit
         repeat: true
         onTriggered: root.clockTick++
     }

@@ -27,7 +27,7 @@ UsageCard {
 
     Timer {
         interval: 30000
-        running: root.visible && root.limits.length > 0
+        running: root.enabled && root.limits.length > 0
         repeat: true
         onTriggered: root.clockTick++
     }

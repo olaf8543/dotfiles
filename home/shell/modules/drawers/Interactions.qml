@@ -15,6 +15,7 @@ CustomMouseArea {
     required property ScreenState screenState
     required property Panels panels
     required property Bar.BarWrapper bar
+    required property Bar.TabBar tabs
     required property real borderThickness
     required property bool fullscreen
 
@@ -26,7 +27,7 @@ CustomMouseArea {
     property bool pomodoroShortcutActive
 
     function withinPanelHeight(panel: Item, x: real, y: real): bool {
-        const panelY = root.borderThickness + panel.y;
+        const panelY = root.borderThickness + tabs.depth + panel.y;
         return y >= panelY - Config.border.rounding && y <= panelY + panel.height + Config.border.rounding;
     }
 
@@ -48,11 +49,28 @@ CustomMouseArea {
         return y < Math.max(Config.border.minThickness, Config.border.thickness + panelHeight) && withinPanelWidth(panel, x, y);
     }
 
-    // Hover region that opens the notification sidebar: the top border strip,
-    // `sidebar.minHoverThreshold` px in from the right edge. It stays clear of
-    // the centred dashboard's own top-edge region (see inTopPanel).
+    // The dashboard's hover area. Sliding out of the top border, that is the
+    // border along its width and the dashboard as it stands. Grown out of the
+    // centre tab (the tabs layout), only the tab itself opens it, so the
+    // pointer pushed up against the border beside the clock does not. Once
+    // out, the island as it stands keeps it open, border above it included.
+    function inDashboard(x: real, y: real): bool {
+        const dashboard = panels.dashboard;
+        if (!dashboard.island)
+            return inTopPanel(dashboard, x, y);
+        if (!dashboard.shown)
+            return tabs.inTab(tabs.centreTab, x, y);
+        return y <= root.borderThickness + tabs.depth + dashboard.y + dashboard.height + Config.border.rounding && withinPanelWidth(dashboard, x, y);
+    }
+
+    // Hover region that opens the notification sidebar, `sidebar.minHoverThreshold`
+    // px in from the right edge: the top border strip, or in the tabs layout the
+    // bottom one, since the right tab sits over the top-right corner with the
+    // battery and power right under it. It stays clear of the centred
+    // dashboard's top-edge region and the launcher's bottom one.
     function inSidebarTrigger(x: real, y: real): bool {
-        return x > width - Config.sidebar.minHoverThreshold && y < Math.max(Config.border.minThickness, root.borderThickness);
+        const edge = Math.max(Config.border.minThickness, root.borderThickness);
+        return x > width - Config.sidebar.minHoverThreshold && (tabs.active ? y > height - edge : y < edge);
     }
 
     function inBottomPanel(panel: Item, x: real, y: real, isCorner = false): bool {
@@ -68,24 +86,39 @@ CustomMouseArea {
         return screenState.messages && x > bar.implicitWidth + panels.messages.x;
     }
 
+    // Whether the pointer is over the popout as it hangs from a tab: it spans
+    // from the tab down, so the tab's own strip counts as part of it.
+    function inTabPopout(x: real, y: real): bool {
+        const popout = panels.popoutsWrapper;
+        return y < root.borderThickness + tabs.depth + popout.y + popout.height + Config.border.rounding && withinPanelWidth(popout, x, y);
+    }
+
     // Open or close the bar's popouts for wherever the pointer now is. They
     // follow it everywhere, including into a panel that owns the rest of the
     // screen.
     function trackPopouts(x: real, y: real): void {
-        if (x < bar.implicitWidth) {
-            bar.checkPopout(y);
+        if (tabs.active ? tabs.inAnyTab(x, y) : x < bar.implicitWidth) {
+            if (tabs.active)
+                tabs.checkPopout(x, y);
+            else
+                bar.checkPopout(y);
             return;
         }
-        if ((!popouts.currentName.startsWith("traymenu") || ((popouts.current as StackView)?.depth ?? 0) <= 1) && !inLeftPanel(panels.popoutsWrapper, x, y)) {
+        const inPopout = tabs.active ? inTabPopout(x, y) : inLeftPanel(panels.popoutsWrapper, x, y);
+        if ((!popouts.currentName.startsWith("traymenu") || ((popouts.current as StackView)?.depth ?? 0) <= 1) && !inPopout) {
             popouts.hasCurrent = false;
             bar.closeTray();
+            tabs.closeTray();
         }
     }
 
     function onWheel(event: WheelEvent): void {
         if (fullscreen)
             return;
-        if (event.x < bar.implicitWidth) {
+        if (tabs.active) {
+            if (tabs.inAnyTab(event.x, event.y))
+                tabs.handleWheel(event.x, event.y, event.angleDelta);
+        } else if (event.x < bar.implicitWidth) {
             bar.handleWheel(event.y, event.angleDelta);
         }
     }
@@ -118,6 +151,7 @@ CustomMouseArea {
             if (!popouts.currentName.startsWith("traymenu") || ((popouts.current as StackView)?.depth ?? 0) <= 1) {
                 popouts.hasCurrent = false;
                 bar.closeTray();
+                tabs.closeTray();
             }
 
             if (Config.bar.showOnHover)
@@ -286,8 +320,10 @@ CustomMouseArea {
             }
         }
 
-        // Show dashboard on hover
-        const showDashboard = Config.dashboard.showOnHover && inTopPanel(panels.dashboard, x, y);
+        // Show dashboard on hover. A side tab reaching into the border along
+        // the dashboard's width keeps its own hover, and so does the
+        // notification tab.
+        const showDashboard = Config.dashboard.showOnHover && inDashboard(x, y) && !tabs.inSideTab(x, y) && !tabs.inNotifTab(x, y);
 
         // Always update visibility based on hover if not in shortcut mode
         if (!dashboardShortcutActive) {
@@ -298,7 +334,7 @@ CustomMouseArea {
         }
 
         // Show/hide dashboard on drag (for touchscreen devices)
-        if (pressed && inTopPanel(panels.dashboard, dragStart.x, dragStart.y) && withinPanelWidth(panels.dashboard, x, y)) {
+        if (pressed && inDashboard(dragStart.x, dragStart.y) && withinPanelWidth(panels.dashboard, x, y)) {
             if (dragY > Config.dashboard.dragThreshold)
                 screenState.dashboard = true;
             else if (dragY < -Config.dashboard.dragThreshold)
@@ -330,7 +366,7 @@ CustomMouseArea {
                 root.utilitiesShortcutActive = false;
 
                 // Also hide dashboard and OSD if they're not being hovered
-                const inDashboardArea = root.inTopPanel(root.panels.dashboard, root.mouseX, root.mouseY);
+                const inDashboardArea = root.inDashboard(root.mouseX, root.mouseY);
                 const inOsdArea = root.inRightPanel(root.panels.osdWrapper, root.mouseX, root.mouseY);
 
                 if (!inDashboardArea) {
@@ -349,7 +385,7 @@ CustomMouseArea {
         function onDashboardChanged() {
             if (root.screenState.dashboard) {
                 // Dashboard became visible, immediately check if this should be shortcut mode
-                const inDashboardArea = root.inTopPanel(root.panels.dashboard, root.mouseX, root.mouseY);
+                const inDashboardArea = root.inDashboard(root.mouseX, root.mouseY);
                 if (!inDashboardArea) {
                     root.dashboardShortcutActive = true;
                 } else {

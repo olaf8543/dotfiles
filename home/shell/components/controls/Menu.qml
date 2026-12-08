@@ -46,7 +46,9 @@ MouseArea {
     onClicked: expanded = false
 
     opacity: expanded ? 1 : 0
-    layer.enabled: opacity < 1
+    // Only while it fades: folded, it is transparent and kept around for as
+    // long as its owner is, and the layer would hold a window-sized texture.
+    layer.enabled: opacity > 0 && opacity < 1
 
     Behavior on opacity {
         Anim {

@@ -355,9 +355,9 @@ machine:
 
 | Button    | Command                   | Effect                                    |
 | --------- | ------------------------- | ----------------------------------------- |
-| Logout    | `omarchy-system-logout`   | closes windows, then `uwsm stop`          |
-| Shutdown  | `omarchy-system-shutdown` | schedules poweroff, then closes windows   |
-| Reboot    | `omarchy-system-reboot`   | schedules reboot, then closes windows     |
+| Logout    | `omarchy-system logout`   | closes windows, then `uwsm stop`          |
+| Shutdown  | `omarchy-system shutdown` | schedules poweroff, then closes windows   |
+| Reboot    | `omarchy-system reboot`   | schedules reboot, then closes windows     |
 | Hibernate | `suspend`                 | logind `Suspend` — same path as lid close |
 
 - The hibernate slot is now a plain suspend, and its icon is `bedtime` to match.
@@ -1080,3 +1080,221 @@ SUPER+CTRL+L. Backups of every touched file are in
   `movecursor` warps never reach a drawer holding a focus grab. The calendar
   fails the same warp test, so the test says nothing either way. Focus change,
   keys, tabs and the drawer handoffs were tested in the sandbox.
+
+## Three tabs on the top border (2026-11-24)
+
+- `bar.layout` picks the bar per screen: `tabs`, the default, or `vertical`,
+  upstream's bar down the left edge. The enum is C++
+  (`plugin/src/Caelestia/Config/enums.hpp`, `barconfig.hpp`), so adding a
+  layout needs a plugin rebuild; switching between the two does not. Switch
+  with the shell stopped: switching under a running shell can strand a
+  popout's blob until the next restart.
+- `modules/bar/TabBar.qml` cuts `bar.entries` at its first two spacers into
+  three tabs hanging from the top border. With the usual entries that is the
+  workspaces and minimised windows on the left, the clock in the centre, and
+  pomodoro, tray, status icons and power on the right. The active window
+  entry has no horizontal form and is left out. Each tab is a blob in
+  `drawers/ContentWindow.qml`, `Tokens.sizes.bar.tabHeight` (32px) deep, so
+  the frame's own fillets join it to the border.
+- The entries are new files in `modules/bar/components/tabs/`. The omarchy
+  workspace logic moved out of `Workspaces.qml` into `WorkspaceSlots.qml`, and
+  both layouts use it. Only one layout may run on a screen: two copies would
+  run two adopt timers that fight.
+- Popouts drop out of the tab under the pointer instead of sliding out of the
+  bar (`popouts/ClipWrapper.qml`, `fromTop`). Power has no popout; a click
+  still toggles the session drawer. A popout may only grow as wide as its side
+  of the screen, short of the centre tab, so its blob never fuses with the
+  clock's. Long audio device names are what reach that far, so the audio
+  popout cuts them short (`AudioPopout.qml`; `StyledRadioButton.qml` elides).
+- The dashboard grows out of the clock like a dynamic island instead of
+  dropping below it. `dashboard/Wrapper.qml` moves its own rect from the
+  centre tab's to its resting one, top pinned to the border. The content is
+  laid out once at its final size and shows through a clip inset by its own
+  padding, so the cut edge stays inside the rounded corners while it grows.
+  The clock fades out over the first 40% of the growth and the content fades
+  in over the second half. The centre tab's blob steps aside while the
+  dashboard is out, so one blob draws the shape, and that blob never deforms.
+  It opens from the clock, or from the top border along its width, never from
+  a side tab. On a narrow screen it rests left of centre to stay clear of the
+  right tab.
+- Notifications, the sidebar and the messages column start under the right
+  tab. The sidebar opens from the rightmost 200px of the bottom border, since
+  the right tab now covers the top-right corner. Windows keep clear of the
+  whole tab strip (`Exclusions.qml`), and a fullscreen window folds the tabs
+  away.
+- The wheel over the workspace dots walks the workspaces; elsewhere over the
+  tabs it is volume on the right half of the screen and brightness on the
+  left.
+- `drawers/Panels.qml`: a drawer folded to no width no longer counts as under
+  a popout. The closed OSD and session drawer sit on the right edge, so a
+  popout from the right tab put on its opaque square-cornered backing for
+  nothing.
+- `~/.config/caelestia/shell.json`: the microphone status icon is on, and
+  bluetooth sits before network.
+- `~/shell/build` was reconfigured with the uv-installed cmake, since the
+  system `/usr/bin/cmake` that generated it is gone; it still builds with
+  `/usr/bin/ninja`.
+- Seen at rest on all three monitors, the 1.25x laptop panel included. Only
+  the sandbox has driven the hover, the island and the popouts so far. Not
+  checked anywhere yet: notification popups (the sandbox cannot own the
+  notification DBus name) and the minimised popout (the sandbox has nothing
+  minimised).
+- 2026-11-24, round 3. The tabs are shallower: `tabHeight` went from 32 to 24
+  in `plugin/src/Caelestia/Config/tokens.hpp` (it can also be set per user in
+  `shell-tokens.json`), so the visible strip is 34px instead of 42. Each tab
+  centres its row over the whole visible shape, border included, instead of
+  only the part below the border, which had the text sitting low. The centre
+  tab was about 7px deeper and wider than the others because the closed
+  dashboard still stood on it as a second blob of the same rect, and the two
+  bulged where they met. `dashBg` in `drawers/ContentWindow.qml` now draws
+  nothing until the dashboard opens, and starts at the tab's rounding, so the
+  hand-over is one blob swapping for an identical one. The clock and date use
+  `m3tertiary`, the accent the vertical bar's clock uses. The pomodoro is off
+  in `bar.entries` (`enabled: false`, the code stays), so the right tab's
+  separator now sits between the tray and the status icons. Measured in the
+  sandbox at 1536 wide: the right tab is 291px and the open dashboard sits
+  334px and 333px from the edges, centred. That leaves 6px before it gets
+  nudged left, and "100%" battery takes one more digit than "99%".
+- 2026-11-24, round 4. The island no longer stutters on open. Building the
+  dashboard on every open held up the first frame of the growth by 441ms
+  (measured with `QSG_RENDER_TIMING=1` on the live shell), so the island
+  froze and then jumped. It is now built once, synchronously, when the shell
+  starts, and kept. Closed, it is disabled and fully transparent rather than
+  invisible, because layouts drop invisible children; built in the
+  background or held invisible, it came back with an empty tab strip and the
+  calendar rows piled up. Everything in it that polls or animates keys off
+  `enabled`: the CPU, GPU, memory, storage, network and audio `ServiceRef`s,
+  the media position timers, the bongo cat GIF, the lyrics spinner, and the
+  endless animations in `CoverArt`, `CircularProgress`, `StyledSlider` and
+  `StyledProgressBar`. Weather and agent limits refresh on open instead of
+  on creation. `Menu` only takes a layer while it fades (folded, it held a
+  window-sized texture for as long as its owner lived), and `SplitButton`
+  folds its menu when it is disabled. The dashboard now reopens on the tab
+  it closed on. It costs about 45MB per screen, and the shell sits idle while
+  it is closed. A missed GIF had it waking four times a second, at about 1% of
+  a core.
+- 2026-11-24, round 4. The workspace dots were never the slow part: the
+  shell renders a steady 60fps through a switch, at under 1ms a frame.
+  Hyprland's window slide is gone instead. `workspaces` in
+  `~/.config/hypr/looknfeel.lua` is a 200ms fade (`speed = 2`,
+  `style = "fade"`); the old line is in `looknfeel.lua.bak.*`.
+- 2026-11-24, round 4. The dashboard rests centred on every tab. A wide tab
+  (media, performance) used to be pushed left to clear the right tab; now it
+  reaches over the side tabs. The entries it covers fade out over the first
+  40% of the growth and stop taking the pointer
+  (`TabBar.underDashboard`), so hovering there keeps the dashboard open.
+- 2026-11-24, round 4. A popout, the sidebar or a notification popup wider
+  than its tab no longer leaves its top corner hanging in the gap beside the
+  tab. The tab grows out over the panel's width as the panel drops, fully
+  grown once the panel is two corners deep (`TabBg.leftReach`/`rightReach`
+  in `drawers/ContentWindow.qml`). Once grown, the tab's bottom corner and
+  the panel's top corner on that side go square and the pair stops
+  blending, because a smooth union of two edges in line bulges about 4px
+  where they meet. The panel also reaches up into the tab, since two
+  unblended shapes that only touch leave a faint seam.
+- 2026-11-24, round 4. The top inner corners match the windows. Where a side
+  tab meets a side wall, the corner came from the 18px smoothing fillet. A
+  new `BlobRect.sideWallSmoothing` (plugin, `Blobs/`) sets the radius a rect
+  blends into the left and right walls with; the tabs use `border.rounding`,
+  like the frame's bottom corners, and keep the smoothing against the top
+  border. Measured on eDP-1, the top and bottom inner corners trace the same
+  curve.
+- 2026-11-25, round 6. A tab comes and goes in the right gap
+  (`TabBar.GapTab`), centred there and kept three smoothings clear of its
+  neighbours. It drops out of the border as it comes (`TabBg.reveal`), folds
+  away while a neighbour grows out into it, and folds with the rest under a
+  fullscreen window. The closed dashboard's `CoverVisualiser` holds its bars
+  still while disabled, so it never redraws for nothing while CAVA runs.
+- 2026-11-25, round 6. In the tabs layout a notification no longer pops up
+  as a card under the right tab. It drops in as a one-line tab in the right
+  gap (`components/tabs/TabNotification.qml`): icon, app name, summary.
+  Popups take turns (`Notifs.queued`/`head`): the oldest still up shows,
+  the rest wait, and a popup's expiry only starts counting once it shows
+  (`NotifData.timer`). Hovering holds the expiry, a left click runs the
+  default action or dismisses one with none, a right click dismisses, and a
+  critical one stays until dismissed. `notifs dismissOne` dismisses the one
+  showing. The old card list stays empty while queued. The new token
+  `bar.notifTabWidth` caps its width at 400px.
+- 2026-11-25, round 7. The notification tab folds into the border while the
+  open dashboard comes within three smoothings of it
+  (`GapTab.nearDashboard`). Faded under the island instead, it left a bump on
+  the island's side.
+- 2026-11-25, round 7. The dashboard opens faster. Only the current dashboard
+  tab is enabled and only the tabs in view are drawn (`dashboard/Content.qml`).
+  `dashboard/Wrapper.qml` draws the content once, faintly, at startup, so the
+  first open does not pay for it. The CPU, memory, storage and GPU services
+  take one reading at startup through a `ServiceRef` (`ServiceLoader.qml`), so
+  the first open has numbers to show. `AgentUsage` skips files that have not
+  changed (`rawRecords`), and the agents tab's provider chips are keyed by id
+  through a `ScriptModel` (`agents/ProviderPicker.qml`). Measured in the
+  sandbox at 1920x1200 and 1.25x: the first open after start went from
+  300-670ms, with freezes of 84-270ms, to 194-199ms with no frame over 26ms.
+  Later opens take 192-202ms.
+- 2026-11-25, round 8. The visualiser along the gaps and the now playing tab
+  are gone, for CPU. With a quiet rain stream playing, the always-on
+  visualiser had the shell at about 57% of one core across three monitors:
+  CAVA ran all the time, and its auto-sensitivity turned near silence into
+  moving bars, so the strip never stopped redrawing. Removed: `StripVisualiser`
+  (`Components/stripvisualiser.cpp`), `TabNowPlaying.qml`, the tokens
+  `bar.nowPlayingWidth`, `visualiserBarWidth` and `visualiserLineHeight`,
+  the config key `bar.scrollActions.seek`, `ScreenState.dashboardTabRequested`
+  and the per-tab `key` in `dashboard/Content.qml`. The left gap is empty
+  again. Measured on the live shell with the same stream playing and the
+  pointer resting: 0-1% of a core, in 10s windows. While the pointer moved
+  over the bar and the dashboard, windows read 19-44%. CAVA now runs only
+  while the open dashboard's Media cover holds it; the background visualiser
+  that could also hold it is off by default and the whole background layer is
+  off in shell.json.
+
+- 2026-11-26, round 9. A popout wider than its tab now drops out of it as
+  one shape, at real speed too. Three things broke it. The tab grew out over
+  a popout only as the popout deepened, so in the first and last frames the
+  popout's own background hung past the tab as a dark sliver. The popout
+  squashed sideways as it dropped (its deform) while the tab ran straight,
+  so their shared edge stepped by a few pixels until it settled. And while
+  shallow, the tab's corner and the popout's were both half rounded at the
+  same x, which wiggled the edge. Now `TabBg.leftReach`/`rightReach` carry
+  `joined` (how far the two run on as one shape, from how far the panel
+  reaches past the tab) apart from `grown` (how far the tab has grown out,
+  from how deep the panel is too). A popout much wider than its tab is
+  joined from its first frame: square where they meet, no blending between
+  them, no deform. Its background reaches no further than the tab does
+  while shallow (`PanelBg.clampLeft`/`clampRight`, untrimmed span in
+  `spanX`/`spanWidth`), and `ClipWrapper` hides the same strip of its
+  content (`insetLeft`/`insetRight`). Measured in the sandbox at real speed
+  over six opens and closes: the shared edge stays straight within a pixel
+  from about 58px deep on.
+- 2026-11-26, round 9. The messages column joins the right tab like the
+  sidebar does: `messagesBg` is in the right tab's `hanging` list. Only the
+  part of a panel inside the walls counts as reaching past a tab: the
+  column, and the sidebar, slide in from beyond the right wall, and that
+  off-screen part used to read as reaching past the right tab on the right,
+  joining them from the first frame with a hard corner and a 1px step. Now
+  they blend like any two blobs until the panel's edge is a couple of
+  corners past the tab's, and the tab then runs on into it.
+- 2026-11-26, round 9. The dashboard opens only from the clock tab
+  (`Interactions.inDashboard`). It used to open from the top border along
+  the whole width it rests at, so pushing the pointer up anywhere near the
+  middle of the screen opened it. Once out, the island as it stands, plus
+  the border rounding around it, keeps it open.
+- 2026-11-26, round 10. The right tab shows the battery icon without the
+  percentage next to it (`TabStatusIcons.qml`, battery delegate), and the
+  microphone icon is off (`bar.statusIcons` in shell.json). The audio popout
+  still has the mic controls.
+
+## Omarchy 4.5 update (2026-11-24)
+
+- `omarchy-system-{logout,reboot,shutdown}` are gone, replaced by
+  `omarchy-system <verb>`. The session drawer's shutdown and reboot named the
+  old binaries and did nothing; `shell.json` now passes
+  `["omarchy-system", "reboot"]` and `["omarchy-system", "shutdown"]`.
+- Omarchy now ships its own per-monitor workspaces,
+  `default/hypr/monitor-workspaces.lua`, numbered in blocks of ten. It
+  reconciles on start, config reload and hotplug, and treats the named
+  `<monitor>:<slot>` workspaces as foreign, so every theme switch
+  (`hyprctl reload`) and every monitor plug pushed monitors onto 1/11/21 before
+  the per-monitor plugin pulled them back. `~/.config/hypr/hyprland.lua` sets
+  `o.workspaces.reconcile` to a no-op. The `SUPER+N` keys stay on the plugin,
+  which unbinds omarchy's.
+- Omarchy now binds `ALT + SPACE` to dictation; `bindings.lua` unbinds it.
+

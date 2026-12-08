@@ -169,6 +169,10 @@ void BlobShape::cornerRadii(float out[4]) const {
 
 void BlobShape::updatePhysics() {}
 
+float BlobShape::sideWallSmoothing() const {
+    return -1.0f;
+}
+
 void BlobShape::registerWithGroup() {
     if (m_group)
         m_group->addShape(this);
@@ -254,6 +258,8 @@ void BlobShape::writeRectData(BlobRectData& r, const QPointF& scenePos) const {
     // Pre-compute screen-space AABB half-extents
     r.screenHalfX = std::abs(m00) * r.hw + std::abs(m01) * r.hh;
     r.screenHalfY = std::abs(m10) * r.hw + std::abs(m11) * r.hh;
+
+    r.sideWallSmoothing = sideWallSmoothing();
 }
 
 void BlobShape::collectNearbyRects(float pad, QVector<BlobShape*>& rectShapes) {

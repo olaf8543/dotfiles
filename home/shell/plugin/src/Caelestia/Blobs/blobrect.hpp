@@ -23,6 +23,11 @@ class BlobRect : public BlobShape {
     Q_PROPERTY(qreal bottomLeftRadius READ bottomLeftRadius WRITE setBottomLeftRadius NOTIFY bottomLeftRadiusChanged)
     Q_PROPERTY(
         qreal bottomRightRadius READ bottomRightRadius WRITE setBottomRightRadius NOTIFY bottomRightRadiusChanged)
+    // The radius this rect blends into the frame's left and right walls with,
+    // in place of the group's smoothing; < 0 keeps the smoothing. The top
+    // and bottom walls always use the smoothing.
+    Q_PROPERTY(qreal sideWallSmoothing READ sideWallSmoothingProperty WRITE setSideWallSmoothing NOTIFY
+            sideWallSmoothingChanged)
 
 public:
     explicit BlobRect(QQuickItem* parent = nullptr);
@@ -52,6 +57,9 @@ public:
     [[nodiscard]] qreal bottomRightRadius() const;
     void setBottomRightRadius(qreal r);
 
+    [[nodiscard]] qreal sideWallSmoothingProperty() const;
+    void setSideWallSmoothing(qreal s);
+
 signals:
     void stiffnessChanged();
     void dampingChanged();
@@ -62,6 +70,7 @@ signals:
     void topRightRadiusChanged();
     void bottomLeftRadiusChanged();
     void bottomRightRadiusChanged();
+    void sideWallSmoothingChanged();
 
 protected:
     void updatePolish() override;
@@ -70,6 +79,7 @@ protected:
     [[nodiscard]] bool isExcluded(const BlobShape* other) const override;
     [[nodiscard]] bool isCornerExcluded(const BlobShape* other) const override;
     void cornerRadii(float out[4]) const override;
+    [[nodiscard]] float sideWallSmoothing() const override;
 
 private:
     void checkAtRest(float speed);
@@ -99,6 +109,7 @@ private:
     qreal m_topRightRadius = -1;
     qreal m_bottomLeftRadius = -1;
     qreal m_bottomRightRadius = -1;
+    qreal m_sideWallSmoothing = -1;
 
     QList<QPointer<BlobRect>> m_exclude;
     QList<QPointer<BlobRect>> m_excludeCorners;

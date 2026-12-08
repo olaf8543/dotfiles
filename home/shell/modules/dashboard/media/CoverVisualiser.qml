@@ -19,7 +19,7 @@ Item {
     readonly property real maxMagnitude: (implicitWidth - cover.implicitWidth) / 2 - spacing
 
     ServiceRef {
-        service: Audio.cava
+        service: root.enabled ? Audio.cava : null
     }
 
     Shape {
@@ -40,7 +40,10 @@ Item {
             id: bar
 
             required property int modelData
-            readonly property real value: Math.max(1e-2, Math.min(1, Audio.cava.values[modelData]))
+            // Held still while the dashboard is closed: it is kept built then
+            // (see modules/dashboard/Wrapper.qml), and while anything else
+            // keeps CAVA running, following it would redraw this forever.
+            readonly property real value: root.enabled ? Math.max(1e-2, Math.min(1, Audio.cava.values[modelData])) : 1e-2
 
             readonly property real angle: modelData * 2 * Math.PI / GlobalConfig.services.visualiserBars
             readonly property real dist: shapeEdgeDist + value * root.maxMagnitude

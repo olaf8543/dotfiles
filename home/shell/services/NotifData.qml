@@ -60,8 +60,9 @@ QtObject {
         return monitor?.activeWorkspace?.toplevels.values.some(t => t.lastIpcObject.fullscreen > 1) ?? false;
     }
 
+    // Queued (see Notifs.head), it starts once its turn comes.
     readonly property Timer timer: Timer {
-        running: true
+        running: !Notifs.queued
         interval: notif.expireTimeout > 0 ? notif.expireTimeout : notif.hasFullscreen ? GlobalConfig.notifs.fullscreenExpireTimeout : GlobalConfig.notifs.defaultExpireTimeout
         onTriggered: {
             // Always expire if the active workspace has a fullscreen window

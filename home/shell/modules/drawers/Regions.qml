@@ -9,6 +9,7 @@ Region {
     id: root
 
     required property Bar.BarWrapper bar
+    required property Bar.TabBar tabs
     required property Panels panels
     required property var win
 
@@ -24,7 +25,10 @@ Region {
     R {
         panel: root.panels.dashboard
         y: 0
-        height: panel.height * (1 - root.panels.dashboard.offsetScale) + root.borderThickness
+        // Grown out of the centre tab, it is the island as it stands, from the
+        // border it hangs from down. Closed, that is the tab, which takes
+        // input anyway.
+        height: root.panels.dashboard.island ? root.borderThickness + panel.height : panel.height * (1 - root.panels.dashboard.offsetScale) + root.borderThickness
     }
 
     R {
@@ -88,7 +92,9 @@ Region {
     R {
         panel: root.panels.notifications
         y: 0
-        height: panel.height + root.borderThickness
+        // Empty, the column claims nothing: under the tabs layout its width of
+        // the top strip would otherwise swallow the gap left of the right tab.
+        height: panel.height > 0 ? panel.height + root.borderThickness + root.tabs.depth : 0
     }
 
     R {
@@ -102,13 +108,41 @@ Region {
         width: panel.width * (1 - root.panels.popoutsWrapper.offsetScale)
     }
 
+    // The tabs take input like the border they hang from; the gaps between
+    // them stay the desktop's.
+    TabRegion {
+        tab: root.tabs.leftTab
+    }
+
+    TabRegion {
+        tab: root.tabs.centreTab
+    }
+
+    TabRegion {
+        tab: root.tabs.rightTab
+    }
+
+    TabRegion {
+        tab: root.tabs.notifTab
+    }
+
     component R: Region {
         required property Item panel
 
         x: panel.x + root.bar.implicitWidth
-        y: panel.y + root.borderThickness
+        y: panel.y + root.borderThickness + root.tabs.depth
         width: panel.width
         height: panel.height
+        intersection: Intersection.Subtract
+    }
+
+    component TabRegion: Region {
+        required property Item tab
+
+        x: tab.x
+        y: 0
+        width: tab.visible ? tab.width : 0
+        height: tab.height
         intersection: Intersection.Subtract
     }
 }

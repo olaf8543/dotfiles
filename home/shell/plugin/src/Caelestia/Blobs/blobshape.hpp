@@ -49,6 +49,7 @@ protected:
     [[nodiscard]] virtual bool isCornerExcluded(const BlobShape* other) const;
 
     virtual void cornerRadii(float out[4]) const;
+    [[nodiscard]] virtual float sideWallSmoothing() const;
     virtual void updatePhysics();
 
     virtual void registerWithGroup();

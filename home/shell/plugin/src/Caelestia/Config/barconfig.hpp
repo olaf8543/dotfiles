@@ -89,6 +89,11 @@ class BarClock : public settings::ObjectNode {
 class BarConfig : public settings::ObjectNode {
     CONFIG_NODE(BarConfig, settings::ObjectNode)
 
+    // Vertical is upstream's bar down the left edge. Tabs splits the same
+    // entries into three tabs hanging from the top border (left, centre and
+    // right), drawn by modules/bar/TabBar.qml. Per screen, so one monitor can
+    // keep the other layout.
+    CONFIG_ENUM_PROPERTY(BarLayout, layout, BarLayout::Tabs)
     CONFIG_PROPERTY(bool, persistent, true)
     CONFIG_PROPERTY(bool, showOnHover, true)
     CONFIG_PROPERTY(int, dragThreshold, 20)

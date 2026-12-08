@@ -68,8 +68,9 @@ Item {
         StyledListView {
             id: list
 
+            // Queued, popups show as a tab in the bar instead.
             model: ScriptModel {
-                values: Notifs.popups.filter(n => !n.closed)
+                values: Notifs.queued ? [] : Notifs.popups.filter(n => !n.closed)
             }
 
             anchors.fill: parent

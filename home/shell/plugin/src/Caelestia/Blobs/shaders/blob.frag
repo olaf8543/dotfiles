@@ -250,7 +250,20 @@ void main() {
         float kFrame = clamp(min(smoothFactor, minThick - 1.0), 1.0, smoothFactor);
         float dFrame = smaxSharpA(dOuter, -dInner, kFrame);
 
-        mergedSdf = smin(mergedSdf, dFrame, smoothFactor);
+        // A rect may blend into the left and right walls with a radius of its
+        // own (BlobRect::sideWallSmoothing): the side tabs, whose bottom
+        // corners against the walls match the frame's own inner corners.
+        // Which wall a pixel blends with is the nearer one.
+        float kBlend = smoothFactor;
+        if (owner >= 0) {
+            float sideK = rectData[owner * 5 + 3].z;
+            float dSide = min(pixel.x - innerLeft, innerRight - pixel.x);
+            float dEnd = min(pixel.y - innerTop, innerBot - pixel.y);
+            if (sideK >= 0.0 && dSide < dEnd)
+                kBlend = max(sideK, 1.0);
+        }
+
+        mergedSdf = smin(mergedSdf, dFrame, kBlend);
         if (dFrame < minDist) {
             owner = -1;
         }

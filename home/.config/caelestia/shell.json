@@ -41,7 +41,7 @@
                 "id": "spacer"
             },
             {
-                "enabled": true,
+                "enabled": false,
                 "id": "pomodoro"
             },
             {
@@ -80,11 +80,11 @@
             },
             {
                 "enabled": true,
-                "id": "network"
+                "id": "bluetooth"
             },
             {
                 "enabled": true,
-                "id": "bluetooth"
+                "id": "network"
             },
             {
                 "enabled": true,
@@ -129,11 +129,13 @@
             ]
         },
         "battery": {
-            "warnLevels": []
+            "warnLevels": [
+            ]
         },
         "idle": {
             "lockBeforeSleep": false,
-            "timeouts": []
+            "timeouts": [
+            ]
         }
     },
     "launcher": {

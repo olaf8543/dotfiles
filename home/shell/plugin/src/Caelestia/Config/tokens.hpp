@@ -108,6 +108,10 @@ class BarTokens : public settings::ObjectNode {
     CONFIG_NODE(BarTokens, settings::ObjectNode)
 
     CONFIG_PROPERTY(int, innerWidth, 40)
+    // How far the tabs layout's tabs hang below the top border.
+    CONFIG_PROPERTY(int, tabHeight, 24)
+    // The widest the notification tab grows.
+    CONFIG_PROPERTY(int, notifTabWidth, 400)
     CONFIG_PROPERTY(int, windowPreviewSize, 400)
     CONFIG_PROPERTY(int, trayMenuWidth, 300)
     CONFIG_PROPERTY(int, batteryWidth, 250)

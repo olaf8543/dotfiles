@@ -38,6 +38,14 @@ Row {
 
     spacing: Math.floor(Tokens.spacing.extraSmall / 2)
 
+    // The menu lives in the window, not in this button, so it would outlast
+    // a surface that is closed by disabling it rather than destroying it
+    // (the dashboard). Fold it with the button.
+    onEnabledChanged: {
+        if (!enabled)
+            root.expanded = false;
+    }
+
     StyledRect {
         radius: implicitHeight / 2 * Math.min(1, Tokens.rounding.scale)
         topRightRadius: Tokens.rounding.medium / 2

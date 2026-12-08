@@ -11,7 +11,12 @@ Item {
     implicitWidth: icon.implicitWidth + info.implicitWidth + info.anchors.leftMargin
     implicitHeight: Math.max(icon.implicitHeight, info.implicitHeight) + Tokens.padding.largeIncreased * 2
 
-    Component.onCompleted: Weather.reload()
+    // Built once and kept, disabled while closed, so refresh on every open
+    // rather than on creation.
+    onEnabledChanged: {
+        if (enabled)
+            Weather.reload();
+    }
 
     MaterialIcon {
         id: icon

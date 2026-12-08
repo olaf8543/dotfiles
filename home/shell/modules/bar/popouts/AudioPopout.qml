@@ -14,6 +14,11 @@ Item {
 
     required property PopoutState popouts
 
+    // The widest a device's name may run before it is cut short: whatever of
+    // the popout's room is left past both paddings, this one and the one
+    // Content.qml puts around every popout.
+    readonly property real deviceWidth: popouts.room - Tokens.padding.extraLargeIncreased - Tokens.padding.medium * 2
+
     implicitWidth: layout.implicitWidth + Tokens.padding.medium * 2
     implicitHeight: layout.implicitHeight + Tokens.padding.medium * 2
 
@@ -45,6 +50,7 @@ Item {
 
                 required property PwNode modelData
 
+                Layout.maximumWidth: root.deviceWidth
                 ButtonGroup.group: sinks
                 checked: Audio.sink?.id === modelData.id
                 onClicked: Audio.setAudioSink(modelData)
@@ -64,6 +70,7 @@ Item {
             StyledRadioButton {
                 required property PwNode modelData
 
+                Layout.maximumWidth: root.deviceWidth
                 ButtonGroup.group: sources
                 checked: Audio.source?.id === modelData.id
                 onClicked: Audio.setAudioSource(modelData)

@@ -15,15 +15,15 @@ Item {
     implicitWidth: layout.implicitWidth + layout.anchors.margins * 2
 
     ServiceRef {
-        service: Cpu
+        service: root.enabled ? Cpu : null
     }
 
     ServiceRef {
-        service: Memory
+        service: root.enabled ? Memory : null
     }
 
     ServiceRef {
-        service: Storage
+        service: root.enabled ? Storage : null
     }
 
     ColumnLayout {

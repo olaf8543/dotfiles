@@ -22,6 +22,9 @@ struct BlobRectData {
     // Bitmask of indices in this rect's m_cachedRects that mutually exclude (or are excluded by) this rect.
     // Used by the shader to skip smin between excluded pairs.
     int excludeMask = 0;
+    // Blend radius against the frame's side walls, or < 0 for the group's
+    // smoothing (see BlobRect::sideWallSmoothing).
+    float sideWallSmoothing = -1.0f;
 };
 
 class BlobMaterial : public QSGMaterial {

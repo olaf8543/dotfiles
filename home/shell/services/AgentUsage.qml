@@ -25,6 +25,8 @@ Singleton {
 
     // id -> parsed usage record. Reassigned wholesale so bindings re-evaluate.
     property var records: ({})
+    // id -> the file text records[id] was parsed from.
+    readonly property var rawRecords: ({})
 
     // Records worth showing, in id order. Record shape (Omarchy usage JSON):
     // {id, name, ready, tierLabel, usageStatusText, authHelpText,
@@ -59,6 +61,11 @@ Singleton {
     }
 
     function storeRecord(id: string, json: string): void {
+        // The limits probe rewrites every file whether or not anything in
+        // it moved, and a new record rebinds every Agents tab.
+        if (rawRecords[id] === json)
+            return;
+        rawRecords[id] = json;
         try {
             const merged = Object.assign({}, records);
             merged[id] = JSON.parse(json);
