@@ -197,11 +197,33 @@ PageBase {
             }
 
             ToggleRow {
-                last: true
+                last: !Colours.transparency.enabled
                 text: qsTr("Transparency")
                 subtext: qsTr("Base %1, layers %2").arg(Colours.transparency.base).arg(Colours.transparency.layers)
                 checked: Colours.transparency.enabled
                 onToggled: GlobalConfig.appearance.transparency.enabled = checked
+            }
+
+            // The sliders read the raw config, not Colours.transparency. A light
+            // theme takes 0.1 off the base, so the effective value would make
+            // the slider jump under the pointer on drag.
+            SliderRow {
+                visible: Colours.transparency.enabled
+                icon: "opacity"
+                label: qsTr("Base opacity")
+                valueLabel: Math.round(value * 100) + "%"
+                value: GlobalConfig.appearance.transparency.base
+                onMoved: v => GlobalConfig.appearance.transparency.base = Math.round(v * 100) / 100
+            }
+
+            SliderRow {
+                visible: Colours.transparency.enabled
+                last: true
+                icon: "layers"
+                label: qsTr("Layer opacity")
+                valueLabel: Math.round(value * 100) + "%"
+                value: GlobalConfig.appearance.transparency.layers
+                onMoved: v => GlobalConfig.appearance.transparency.layers = Math.round(v * 100) / 100
             }
         }
     }

@@ -1,7 +1,9 @@
 {
     "appearance": {
         "transparency": {
-            "enabled": true
+            "base": 0.7,
+            "enabled": true,
+            "layers": 0.4
         }
     },
     "background": {
