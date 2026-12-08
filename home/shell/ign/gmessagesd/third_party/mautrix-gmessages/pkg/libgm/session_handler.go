@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +14,7 @@ import (
 	"golang.org/x/exp/slices"
 	"google.golang.org/protobuf/proto"
 
+	"go.mau.fi/mautrix-gmessages/pkg/libgm/events"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/util"
 )
@@ -24,12 +26,20 @@ var ErrPhoneNotResponding = errors.New("phone did not respond to request")
 // ErrConnectionClosed is returned for requests that were still waiting for a response when the client was disconnected.
 var ErrConnectionClosed = errors.New("client disconnected before response was received")
 
+var ErrPairingPermissionDenied = errors.New("requests to the phone keep getting permission denied")
+
+const permissionDeniedLimit = 3
+
 // pingShortCircuitTimeout is how long to wait for a response before poking the ditto pinger
 // (which will send a PhoneNotResponding event if its ping doesn't get a response quickly either).
 const pingShortCircuitTimeout = 5 * time.Second
 
 // responseHardTimeout is how long to wait for the phone to respond to a request before giving up.
 const responseHardTimeout = 60 * time.Second
+
+// maxQueuedAcks caps how many message acks are kept queued for retry when ack requests fail,
+// so the queue can't grow unboundedly if the server is unreachable for a long time.
+const maxQueuedAcks = 1024
 
 type SessionHandler struct {
 	client *Client
@@ -40,12 +50,17 @@ type SessionHandler struct {
 	ackMapLock sync.Mutex
 	ackMap     []string
 	ackTicker  *time.Ticker
+	ackStop    chan struct{}
 
 	sessionID string
+
+	permissionDenials atomic.Int32
 }
 
 func (s *SessionHandler) ResetSessionID() {
-	s.sessionID = uuid.NewString()
+	if s != nil {
+		s.sessionID = uuid.NewString()
+	}
 }
 
 func (s *SessionHandler) sendMessageNoResponse(ctx context.Context, params SendMessageParams) error {
@@ -54,17 +69,26 @@ func (s *SessionHandler) sendMessageNoResponse(ctx context.Context, params SendM
 		return err
 	}
 
-	url := util.SendMessageURL
-	if s.client.AuthData.HasCookies() {
-		url = util.SendMessageURLGoogle
-	}
 	s.client.Logger.Debug().
 		Stringer("message_action", params.Action).
 		Str("message_id", requestID).
 		Msg("Sending request to phone (not expecting response)")
-	_, err = typedHTTPResponse[*gmproto.OutgoingRPCResponse](
+	return s.postMessage(ctx, payload)
+}
+
+func (s *SessionHandler) postMessage(ctx context.Context, payload proto.Message) error {
+	url := util.SendMessageURL
+	if s.client.AuthData.HasCookies() {
+		url = util.SendMessageURLGoogle
+	}
+	_, err := typedHTTPResponse[*gmproto.OutgoingRPCResponse](
 		s.client.makeProtobufHTTPRequestContext(ctx, url, payload, ContentTypePBLite, false),
 	)
+	if !errors.Is(err, events.ErrCallerNoPermission) {
+		s.permissionDenials.Store(0)
+	} else if s.permissionDenials.Add(1) == permissionDeniedLimit {
+		s.client.triggerEvent(&events.ListenFatalError{Error: fmt.Errorf("%w: %w", ErrPairingPermissionDenied, err)})
+	}
 	return err
 }
 
@@ -80,17 +104,11 @@ func (s *SessionHandler) sendAsyncMessageWithID(ctx context.Context, params Send
 	}
 
 	ch := s.waitResponse(requestID)
-	url := util.SendMessageURL
-	if s.client.AuthData.HasCookies() {
-		url = util.SendMessageURLGoogle
-	}
 	s.client.Logger.Debug().
 		Stringer("message_action", params.Action).
 		Str("message_id", requestID).
 		Msg("Sending request to phone")
-	_, err = typedHTTPResponse[*gmproto.OutgoingRPCResponse](
-		s.client.makeProtobufHTTPRequestContext(ctx, url, payload, ContentTypePBLite, false),
-	)
+	err = s.postMessage(ctx, payload)
 	if err != nil {
 		s.cancelResponse(requestID, ch)
 		return nil, "", err
@@ -164,6 +182,10 @@ func (s *SessionHandler) receiveResponse(msg *IncomingRPCMessage) bool {
 	}
 	delete(s.responseWaiters, requestID)
 	s.responseWaitersLock.Unlock()
+	// Ditto activity is handled by the pinger directly
+	if msg.Message.Action != gmproto.ActionType_NOTIFY_DITTO_ACTIVITY {
+		s.client.onPhoneActivity("request response")
+	}
 	evt := s.client.Logger.Debug().
 		Str("request_message_id", requestID).
 		Str("response_message_id", msg.ResponseID)
@@ -189,38 +211,39 @@ func (s *SessionHandler) sendMessageWithParams(ctx context.Context, params SendM
 		return nil, err
 	}
 
-	shortCircuitTimer := time.NewTimer(pingShortCircuitTimeout)
-	defer shortCircuitTimer.Stop()
-	select {
-	case resp, ok := <-ch:
-		if !ok {
-			return nil, ErrConnectionClosed
-		}
-		return resp, nil
-	case <-ctx.Done():
-		s.cancelResponse(requestID, ch)
-		return nil, ctx.Err()
-	case <-shortCircuitTimer.C:
-		// Notify the pinger in order to trigger an event that the phone isn't responding
-		select {
-		case s.client.pingShortCircuit <- struct{}{}:
-		default:
-		}
-	}
-	hardTimer := time.NewTimer(responseHardTimeout - pingShortCircuitTimeout)
+	hardTimer := time.NewTimer(responseHardTimeout)
 	defer hardTimer.Stop()
-	select {
-	case resp, ok := <-ch:
-		if !ok {
-			return nil, ErrConnectionClosed
+
+	// Only short-circuit requests made by the user, no need to timeout faster for background reqs
+	var shortCircuit <-chan time.Time
+	if params.UserInitiated {
+		shortCircuitTimer := time.NewTimer(pingShortCircuitTimeout)
+		defer shortCircuitTimer.Stop()
+		shortCircuit = shortCircuitTimer.C
+	}
+
+	for {
+		select {
+		case resp, ok := <-ch:
+			if !ok {
+				return nil, ErrConnectionClosed
+			}
+			return resp, nil
+		case <-ctx.Done():
+			s.cancelResponse(requestID, ch)
+			return nil, ctx.Err()
+		case <-shortCircuit:
+			// Notify the pinger in order to trigger an event that the phone isn't responding
+			select {
+			case s.client.pingShortCircuit <- struct{}{}:
+			default:
+			}
+			// A nil channel blocks forever, so this only ever fires once per request.
+			shortCircuit = nil
+		case <-hardTimer.C:
+			s.cancelResponse(requestID, ch)
+			return nil, fmt.Errorf("%w in %s", ErrPhoneNotResponding, responseHardTimeout)
 		}
-		return resp, nil
-	case <-ctx.Done():
-		s.cancelResponse(requestID, ch)
-		return nil, ctx.Err()
-	case <-hardTimer.C:
-		s.cancelResponse(requestID, ch)
-		return nil, fmt.Errorf("%w in %s", ErrPhoneNotResponding, responseHardTimeout)
 	}
 }
 
@@ -228,6 +251,14 @@ func (s *SessionHandler) sendMessage(ctx context.Context, actionType gmproto.Act
 	return s.sendMessageWithParams(ctx, SendMessageParams{
 		Action: actionType,
 		Data:   encryptedData,
+	})
+}
+
+func (s *SessionHandler) sendUserMessage(ctx context.Context, actionType gmproto.ActionType, encryptedData proto.Message) (*IncomingRPCMessage, error) {
+	return s.sendMessageWithParams(ctx, SendMessageParams{
+		Action:        actionType,
+		Data:          encryptedData,
+		UserInitiated: true,
 	})
 }
 
@@ -240,9 +271,14 @@ type SendMessageParams struct {
 	CustomTTL   int64
 	DontEncrypt bool
 	MessageType gmproto.MessageType
+
+	UserInitiated bool
 }
 
 func (s *SessionHandler) buildMessage(params SendMessageParams) (string, proto.Message, error) {
+	if s == nil {
+		return "", nil, ErrClientIsNil
+	}
 	var err error
 	sessionID := s.client.sessionHandler.sessionID
 
@@ -322,19 +358,43 @@ func (s *SessionHandler) queueMessageAck(messageID string) {
 }
 
 func (s *SessionHandler) startAckInterval() {
+	s.ackMapLock.Lock()
+	defer s.ackMapLock.Unlock()
 	if s.ackTicker != nil {
 		return
 	}
 	ticker := time.NewTicker(5 * time.Second)
+	stop := make(chan struct{})
 	s.ackTicker = ticker
+	s.ackStop = stop
 	go func() {
-		for range ticker.C {
-			s.sendAckRequest()
+		for {
+			select {
+			case <-ticker.C:
+				s.sendAckRequest()
+			case <-stop:
+				return
+			}
 		}
 	}()
 }
 
+func (s *SessionHandler) stopAckInterval() {
+	s.ackMapLock.Lock()
+	defer s.ackMapLock.Unlock()
+	if s.ackTicker == nil {
+		return
+	}
+	s.ackTicker.Stop()
+	close(s.ackStop)
+	s.ackTicker = nil
+	s.ackStop = nil
+}
+
 func (s *SessionHandler) sendAckRequest() {
+	if s == nil {
+		return
+	}
 	s.ackMapLock.Lock()
 	dataToAck := s.ackMap
 	s.ackMap = nil
@@ -367,8 +427,15 @@ func (s *SessionHandler) sendAckRequest() {
 		s.client.makeProtobufHTTPRequest(url, payload, ContentTypePBLite),
 	)
 	if err != nil {
-		// TODO retry?
-		s.client.Logger.Err(err).Strs("message_ids", dataToAck).Msg("Failed to send acks")
+		// Unacked messages may stall event delivery, so re-queue them to retry on the next tick.
+		s.ackMapLock.Lock()
+		if len(dataToAck)+len(s.ackMap) <= maxQueuedAcks {
+			s.ackMap = append(dataToAck, s.ackMap...)
+			s.client.Logger.Err(err).Strs("message_ids", dataToAck).Msg("Failed to send acks, re-queued for retry")
+		} else {
+			s.client.Logger.Err(err).Strs("message_ids", dataToAck).Msg("Failed to send acks, dropping as retry queue is full")
+		}
+		s.ackMapLock.Unlock()
 	} else {
 		s.client.Logger.Trace().Strs("message_ids", dataToAck).Msg("Sent acks")
 	}

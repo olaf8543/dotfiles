@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,7 +136,7 @@ func newFakeDownloader(files map[string][]byte) *fakeDownloader {
 	return &fakeDownloader{files: files, downloads: map[string]int{}, fullSize: make(chan string, 8)}
 }
 
-func (f *fakeDownloader) DownloadMedia(mediaID string, decryptionKey []byte) ([]byte, error) {
+func (f *fakeDownloader) DownloadMedia(_ context.Context, mediaID string, decryptionKey []byte) (io.ReadCloser, error) {
 	if f.gate != nil {
 		<-f.gate
 	}
@@ -145,7 +147,7 @@ func (f *fakeDownloader) DownloadMedia(mediaID string, decryptionKey []byte) ([]
 	if !ok {
 		return nil, errors.New("failed to decrypt media")
 	}
-	return data, nil
+	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
 func (f *fakeDownloader) GetFullSizeImage(ctx context.Context, messageID, actionMessageID string) (*gmproto.GetFullSizeImageResponse, error) {

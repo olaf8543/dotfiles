@@ -256,7 +256,7 @@ func (b *Bridge) isSameGoogleAccount(fresh map[string]string) bool {
 // re-reads the thread list so the panel is not left with the cache from before.
 func (b *Bridge) reconnect(ctx context.Context) error {
 	b.client.Disconnect()
-	if err := b.client.Connect(); err != nil {
+	if err := b.client.Connect(b.longPollContext()); err != nil {
 		return err
 	}
 	b.setPaired(true)

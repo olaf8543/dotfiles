@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -104,7 +105,7 @@ func NewBridge(auth *libgm.AuthData, log zerolog.Logger, hub *Hub, store *Store)
 	// A saved session is a pairing that has already happened; only Google
 	// saying otherwise unpairs it.
 	bridge.setPaired(true)
-	bridge.client = libgm.NewClient(auth, nil, log.With().Str("component", "libgm").Logger())
+	bridge.client = newClient(auth, log.With().Str("component", "libgm").Logger())
 	bridge.client.SetEventHandler(bridge.handleEvent)
 	bridge.downloads = bridge.client
 	bridge.pages = bridge.client
@@ -164,7 +165,7 @@ func (b *Bridge) seedConversations(ctx context.Context) error {
 // cookies are a snapshot of a set the browser keeps rotating, so a daemon
 // starting after a rotation is the ordinary case, not an error.
 func (b *Bridge) connectTakingBrowserCookiesIfRejected() error {
-	err := b.client.Connect()
+	err := b.client.Connect(b.longPollContext())
 	if err == nil || !looksLikeRejectedSession(err) {
 		return err
 	}
@@ -173,7 +174,14 @@ func (b *Bridge) connectTakingBrowserCookiesIfRejected() error {
 		return fmt.Errorf("%w; %v", err, adoptErr)
 	}
 	b.log.Info().Str("source", source).Msg("Google rejected the saved cookies; retrying with the browser's")
-	return b.client.Connect()
+	return b.client.Connect(b.longPollContext())
+}
+
+// longPollContext is what a connection's long poll runs under. It is never
+// cancelled, because the poll lives as long as the connection and Disconnect
+// is what ends it.
+func (b *Bridge) longPollContext() context.Context {
+	return b.log.WithContext(context.Background())
 }
 
 func (b *Bridge) Stop() {
@@ -228,7 +236,10 @@ func (b *Bridge) refreshConversations(ctx context.Context, count int) ([]Convers
 	if count <= 0 {
 		count = defaultConversationCount
 	}
-	resp, err := b.client.ListConversations(ctx, count, gmproto.ListConversationsRequest_INBOX)
+	resp, err := b.client.ListConversations(ctx, &gmproto.ListConversationsRequest{
+		Count:  int64(count),
+		Folder: gmproto.ListConversationsRequest_INBOX,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -499,7 +510,7 @@ func (b *Bridge) send(ctx context.Context, message Outgoing) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	parts, err := b.messageParts(message.Text, message.AttachmentPath)
+	parts, err := b.messageParts(ctx, message.Text, message.AttachmentPath)
 	if err != nil {
 		return "", err
 	}
@@ -535,7 +546,7 @@ func replyPayload(replyToID string) *gmproto.ReplyPayload {
 
 // messageParts is the payload of one outgoing message: its text, its
 // attachment, or both. A message with neither is nothing to send.
-func (b *Bridge) messageParts(text, attachmentPath string) ([]*gmproto.MessageInfo, error) {
+func (b *Bridge) messageParts(ctx context.Context, text, attachmentPath string) ([]*gmproto.MessageInfo, error) {
 	var parts []*gmproto.MessageInfo
 	if text != "" {
 		parts = append(parts, &gmproto.MessageInfo{
@@ -545,7 +556,7 @@ func (b *Bridge) messageParts(text, attachmentPath string) ([]*gmproto.MessageIn
 		})
 	}
 	if attachmentPath != "" {
-		uploaded, err := b.uploadAttachment(attachmentPath)
+		uploaded, err := b.uploadAttachment(ctx, attachmentPath)
 		if err != nil {
 			return nil, err
 		}
@@ -866,6 +877,13 @@ func (b *Bridge) handleEvent(rawEvt any) {
 		b.clearStatusError()
 	case *events.ListenFatalError:
 		b.setConnected(false)
+		// The phone refusing request after request means it dropped the
+		// pairing. The cookies are fine, so healing them cannot help.
+		if errors.Is(evt.Error, libgm.ErrPairingPermissionDenied) {
+			b.setPaired(false)
+			b.setStatusError("the phone no longer accepts this pairing; run `gmessagesd login` again")
+			return
+		}
 		b.setStatusError(fmt.Sprintf("listen failed: %v", evt.Error))
 		if looksLikeRejectedSession(evt.Error) {
 			b.healInBackground("the long poll was rejected")

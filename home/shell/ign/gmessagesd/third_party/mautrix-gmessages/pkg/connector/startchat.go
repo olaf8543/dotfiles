@@ -82,9 +82,9 @@ func (gc *GMClient) ResolveIdentifier(ctx context.Context, identifier string, cr
 			if prefix != gc.Meta.IDPrefix {
 				return nil, fmt.Errorf("%w: prefix mismatch", bridgev2.ErrResolveIdentifierTryNext)
 			}
-			phone = ghost.Metadata.(*GhostMetadata).Phone
-			if phone == "" {
-				return nil, fmt.Errorf("phone number of ghost %s not known", netID)
+			phone, err = gc.getGhostPhone(ctx, netID, ghost)
+			if err != nil {
+				return nil, err
 			}
 			if !createChat {
 				log.Debug().Str("ghost_id", string(ghost.ID)).Msg("Returning ghost identifier")
@@ -119,15 +119,15 @@ func (gc *GMClient) ResolveIdentifier(ctx context.Context, identifier string, cr
 		}},
 	})
 	if err != nil {
-		return nil, err
+		return nil, wrapRespError(err)
 	}
 	convCopy := proto.Clone(resp.Conversation).(*gmproto.Conversation)
 	convCopy.LatestMessage = nil
 	log.Debug().Any("conversation_data", convCopy).Msg("Got conversation data for DM")
 	if resp.GetConversation().GetConversationID() == "" {
-		return nil, fmt.Errorf("no conversation ID in response")
+		return nil, fmt.Errorf("%w: no conversation ID in response (status: %s)", ErrNoConversationInResponse, resp.GetStatus())
 	}
-	portalKey := gc.MakePortalKey(resp.Conversation.ConversationID)
+	portalKey := gc.portalKeyForConv(resp.Conversation)
 	portalInfo, err := gc.wrapChatInfo(ctx, resp.Conversation)
 	if err != nil {
 		return nil, fmt.Errorf("failed to wrap chat info: %w", err)
@@ -159,7 +159,7 @@ func (gc *GMClient) ResolveIdentifier(ctx context.Context, identifier string, cr
 		if err != nil {
 			return nil, fmt.Errorf("failed to get ghost: %w", err)
 		}
-		userInfo = gc.wrapParticipantInfo(ghost, otherUserInfo)
+		userInfo = gc.wrapParticipantInfo(ctx, ghost, otherUserInfo)
 	}
 	log.Debug().Str("other_user_id", string(otherUserID)).Str("portal_key", string(portalKey.ID)).Msg("Returning new chat response")
 	return &bridgev2.ResolveIdentifierResponse{
@@ -176,6 +176,9 @@ func (gc *GMClient) ResolveIdentifier(ctx context.Context, identifier string, cr
 var (
 	ErrRCSGroupRequiresName = bridgev2.WrapRespErrManual(errors.New("RCS group creation requires a name"), "FI.MAU.GMESSAGES.RCS_REQUIRES_NAME", http.StatusBadRequest)
 	ErrMinimumTwoUsers      = bridgev2.WrapRespErr(errors.New("need at least 2 users to create a group"), mautrix.MInvalidParam)
+
+	ErrGhostPhoneUnknown        = bridgev2.RespError(mautrix.MInvalidParam.WithMessage("The contact's phone number isn't known, try using their phone number instead"))
+	ErrNoConversationInResponse = bridgev2.RespError(mautrix.MUnknown.WithMessage("Google Messages couldn't start the chat"))
 )
 
 func (gc *GMClient) CreateGroup(ctx context.Context, params *bridgev2.GroupCreateParams) (*bridgev2.CreateChatResponse, error) {
@@ -196,9 +199,9 @@ func (gc *GMClient) CreateGroup(ctx context.Context, params *bridgev2.GroupCreat
 			if err != nil {
 				return nil, fmt.Errorf("failed to get ghost %s: %w", user, err)
 			}
-			phone = ghost.Metadata.(*GhostMetadata).Phone
-			if phone == "" {
-				return nil, fmt.Errorf("phone number of ghost %s not known", ghost.ID)
+			phone, err = gc.getGhostPhone(ctx, user, ghost)
+			if err != nil {
+				return nil, err
 			}
 		} else {
 			// Hack to allow ResolveIdentifier results (raw phone numbers) here
@@ -219,20 +222,20 @@ func (gc *GMClient) CreateGroup(ctx context.Context, params *bridgev2.GroupCreat
 		resp, err = gc.Client.GetOrCreateConversation(ctx, reqData)
 	}
 	if err != nil {
-		return nil, err
+		return nil, wrapRespError(err)
 	}
 	if resp.Conversation == nil {
 		rawProto, _ := proto.Marshal(resp)
 		log.Warn().Str("raw_response", base64.StdEncoding.EncodeToString(rawProto)).Msg("No conversation data in create group response?")
-		return nil, fmt.Errorf("no conversation data in response (status: %s)", resp.GetStatus())
+		return nil, fmt.Errorf("%w: no conversation data in response (status: %s)", ErrNoConversationInResponse, resp.GetStatus())
 	}
 	convCopy := proto.Clone(resp.Conversation).(*gmproto.Conversation)
 	convCopy.LatestMessage = nil
 	log.Debug().Any("conversation_data", convCopy).Msg("Got conversation data for new group")
 	if resp.GetConversation().GetConversationID() == "" {
-		return nil, fmt.Errorf("no conversation ID in response (status: %s)", resp.GetStatus())
+		return nil, fmt.Errorf("%w: no conversation ID in response (status: %s)", ErrNoConversationInResponse, resp.GetStatus())
 	}
-	portalKey := gc.MakePortalKey(resp.Conversation.ConversationID)
+	portalKey := gc.portalKeyForConv(resp.Conversation)
 	portalInfo, err := gc.wrapChatInfo(ctx, resp.Conversation)
 	if err != nil {
 		return nil, fmt.Errorf("failed to wrap chat info: %w", err)
@@ -265,21 +268,98 @@ func (gc *GMClient) CreateGroup(ctx context.Context, params *bridgev2.GroupCreat
 	}, nil
 }
 
-func (gc *GMClient) GetContactList(ctx context.Context) ([]*bridgev2.ResolveIdentifierResponse, error) {
+const (
+	contactCacheTTL       = 5 * time.Minute
+	contactRefreshTimeout = 1 * time.Minute
+)
+
+func (gc *GMClient) getOrFetchContacts(ctx context.Context) ([]*gmproto.Contact, error) {
 	gc.contactsFetchLock.Lock()
 	defer gc.contactsFetchLock.Unlock()
-	if time.Since(gc.contactsFetchedAt) < 5*time.Minute || !gc.PhoneResponding {
+	if time.Since(gc.contactsFetchedAt) < contactCacheTTL || !gc.PhoneResponding {
 		return gc.cachedContacts, nil
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	contacts, err := gc.Client.ListContacts(ctx)
+	resp, err := gc.Client.ListContacts(ctx)
 	if err != nil {
 		return nil, err
 	}
-	resp := make([]*bridgev2.ResolveIdentifierResponse, len(contacts.Contacts))
-	for i, contact := range contacts.Contacts {
+	byNumber := make(map[string]*gmproto.Contact, len(resp.Contacts))
+	for _, contact := range resp.Contacts {
+		if number := contact.GetNumber().GetNumber(); number != "" {
+			byNumber[number] = contact
+		}
+	}
+	gc.contactsLock.Lock()
+	gc.cachedContacts = resp.Contacts
+	gc.contactsByNumber = byNumber
+	gc.contactsFetchedAt = time.Now()
+	gc.contactsLock.Unlock()
+	return gc.cachedContacts, nil
+}
+
+func (gc *GMClient) lookupContactByNumber(ctx context.Context, phone string) *gmproto.Contact {
+	gc.contactsLock.RLock()
+	contact, ok := gc.contactsByNumber[phone]
+	fetchedAt := gc.contactsFetchedAt
+	gc.contactsLock.RUnlock()
+	if ok {
+		return contact
+	}
+	if fetchedAt.IsZero() {
+		gc.refreshContactsInBackground(ctx)
+	}
+	return nil
+}
+
+func (gc *GMClient) refreshContactsInBackground(ctx context.Context) {
+	if !gc.contactsRefreshing.CompareAndSwap(false, true) {
+		return
+	}
+	log := zerolog.Ctx(ctx).With().Str("action", "refresh contact list").Logger()
+	go func() {
+		defer gc.contactsRefreshing.Store(false)
+		ctx, cancel := context.WithTimeout(log.WithContext(context.Background()), contactRefreshTimeout)
+		defer cancel()
+		if _, err := gc.getOrFetchContacts(ctx); err != nil {
+			log.Warn().Err(err).Msg("Failed to refresh contact list")
+		}
+	}()
+}
+
+func (gc *GMClient) getGhostPhone(ctx context.Context, userID networkid.UserID, ghost *bridgev2.Ghost) (string, error) {
+	if ghost != nil {
+		if phone := ghost.Metadata.(*GhostMetadata).Phone; phone != "" {
+			return phone, nil
+		}
+	}
+	_, participantID := parseAnyID(string(userID))
+	if participantID == "" {
+		return "", fmt.Errorf("%w: phone number of ghost %s not known", ErrGhostPhoneUnknown, userID)
+	}
+	contacts, err := gc.getOrFetchContacts(ctx)
+	if err != nil {
+		return "", wrapRespError(err)
+	}
+	for _, contact := range contacts {
+		if contact.GetParticipantID() == participantID {
+			if phone := contact.GetNumber().GetNumber(); phone != "" {
+				return phone, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("%w: phone number of ghost %s not known", ErrGhostPhoneUnknown, userID)
+}
+
+func (gc *GMClient) GetContactList(ctx context.Context) ([]*bridgev2.ResolveIdentifierResponse, error) {
+	contacts, err := gc.getOrFetchContacts(ctx)
+	if err != nil {
+		return nil, wrapRespError(err)
+	}
+	resp := make([]*bridgev2.ResolveIdentifierResponse, len(contacts))
+	for i, contact := range contacts {
 		userID := gc.MakeUserID(contact.GetParticipantID())
 		ghost, err := gc.Main.br.GetGhostByID(ctx, userID)
 		if err != nil {
@@ -288,10 +368,8 @@ func (gc *GMClient) GetContactList(ctx context.Context) ([]*bridgev2.ResolveIden
 		resp[i] = &bridgev2.ResolveIdentifierResponse{
 			Ghost:    ghost,
 			UserID:   userID,
-			UserInfo: gc.wrapContactInfo(ghost, contact),
+			UserInfo: gc.wrapContactInfo(ctx, ghost, contact),
 		}
 	}
-	gc.cachedContacts = resp
-	gc.contactsFetchedAt = time.Now()
 	return resp, nil
 }

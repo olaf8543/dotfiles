@@ -59,33 +59,8 @@ type PortalMetadata struct {
 	SendMode gmproto.ConversationSendMode `json:"send_mode"`
 	ForceRCS bool                         `json:"force_rcs"`
 
-	OutgoingID string `json:"outgoing_id"`
-
-	// Stable conversation identity, this will be used in future as the key for portals since the
-	// IDs will remain stable over time, unlike the current conversation IDs.
-	StableID         string `json:"stable_id,omitempty"`
-	RCSGroupID       string `json:"rcs_group_id,omitempty"`
-	RCSConferenceURI string `json:"rcs_conference_uri,omitempty"`
-	ParticipantHash  string `json:"participant_hash,omitempty"`
-	ParticipantCount int    `json:"participant_count,omitempty"`
-}
-
-func (meta *PortalMetadata) updateFromStableIdentity(ident stableIdentity) (changed bool) {
-	if ident.RCSGroupID != "" && (meta.RCSGroupID != ident.RCSGroupID || meta.RCSConferenceURI != ident.RCSConferenceURI) {
-		meta.RCSGroupID = ident.RCSGroupID
-		meta.RCSConferenceURI = ident.RCSConferenceURI
-		changed = true
-	}
-	if ident.ParticipantHash != "" && (meta.ParticipantHash != ident.ParticipantHash || meta.ParticipantCount != ident.ParticipantCount) {
-		meta.ParticipantHash = ident.ParticipantHash
-		meta.ParticipantCount = ident.ParticipantCount
-		changed = true
-	}
-	if ident.StableID != "" && meta.StableID != ident.StableID {
-		meta.StableID = ident.StableID
-		changed = true
-	}
-	return
+	OutgoingID     string `json:"outgoing_id"`
+	LegacyStableID string `json:"stable_id,omitempty"`
 }
 
 type GhostMetadata struct {
@@ -96,17 +71,20 @@ type GhostMetadata struct {
 }
 
 type MessageMetadata struct {
-	Type gmproto.MessageStatusType `json:"type,omitempty"`
+	Type        gmproto.MessageStatusType `json:"type,omitempty"`
+	MessageType int64                     `json:"message_type,omitempty"`
 
 	GlobalMediaStatus string   `json:"media_status,omitempty"`
 	GlobalPartCount   int      `json:"part_count,omitempty"`
 	GlobalStatusText  string   `json:"status_text,omitempty"`
 	GroupReadBy       []string `json:"group_receipt_sent,omitempty"`
+	HasLinkPreview    bool     `json:"has_link_preview,omitempty"`
 
 	TextHash     string `json:"text_hash,omitempty"`
 	MediaPartID  string `json:"media_part_id,omitempty"`
 	MediaID      string `json:"media_id,omitempty"`
 	MediaPending bool   `json:"media_pending,omitempty"`
+	MediaFailed  bool   `json:"media_failed,omitempty"`
 
 	IsOutgoing      bool `json:"is_outgoing,omitempty"`
 	MSSSent         bool `json:"mss_sent,omitempty"`
@@ -124,14 +102,24 @@ func (m *MessageMetadata) GetOrigMXID(mxid id.EventID) id.EventID {
 	return mxid
 }
 
+func (m *MessageMetadata) IsSMSOrMMS() bool {
+	switch m.MessageType {
+	case 1, 2, 3:
+		return true
+	default:
+		return false
+	}
+}
+
 type UserLoginMetadata struct {
 	lock               sync.RWMutex
-	Session            *libgm.AuthData
-	selfParticipantIDs []string
-	simMetadata        map[string]*gmproto.SIMCard
-	Settings           UserSettings
-	IDPrefix           string
-	PushKeys           *PushKeys
+	Session            *libgm.AuthData             `json:"session"`
+	SelfParticipantIDs []string                    `json:"self_participant_ids"`
+	SIMMetadata        map[string]*gmproto.SIMCard `json:"sim_metadata"`
+	Settings           UserSettings                `json:"settings"`
+	PhoneCheckedAt     jsontime.Unix               `json:"phone_checked_at,omitzero"`
+	IDPrefix           string                      `json:"id_prefix"`
+	PushKeys           *PushKeys                   `json:"push_keys"`
 }
 
 type PushKeys struct {
@@ -155,8 +143,25 @@ type UserSettings struct {
 	RCSEnabled          bool `json:"rcs_enabled"`
 	ReadReceipts        bool `json:"read_receipts"`
 	TypingNotifications bool `json:"typing_notifications"`
-	IsDefaultSMSApp     bool `json:"is_default_sms_app"`
-	PushNotifications   bool `json:"push_notifications"`
+
+	// Not always provided, we apply them when set
+	IsDefaultSMSApp   *bool `json:"is_default_sms_app,omitempty"`
+	PushNotifications *bool `json:"push_notifications,omitempty"`
+}
+
+func (us UserSettings) Equal(other UserSettings) bool {
+	var boolPtrEqual = func(a, b *bool) bool {
+		if a == nil || b == nil {
+			return a == b
+		}
+		return *a == *b
+	}
+	return us.SettingsReceived == other.SettingsReceived &&
+		us.RCSEnabled == other.RCSEnabled &&
+		us.ReadReceipts == other.ReadReceipts &&
+		us.TypingNotifications == other.TypingNotifications &&
+		boolPtrEqual(us.IsDefaultSMSApp, other.IsDefaultSMSApp) &&
+		boolPtrEqual(us.PushNotifications, other.PushNotifications)
 }
 
 type bridgeStateSIMMeta struct {
@@ -167,14 +172,7 @@ type bridgeStateSIMMeta struct {
 	PhoneNumber   string `json:"phone_number"`
 }
 
-type serializableUserLoginMetadata struct {
-	Session            *libgm.AuthData             `json:"session"`
-	SelfParticipantIDs []string                    `json:"self_participant_ids"`
-	SimMetadata        map[string]*gmproto.SIMCard `json:"sim_metadata"`
-	Settings           UserSettings                `json:"settings"`
-	IDPrefix           string                      `json:"id_prefix"`
-	PushKeys           *PushKeys                   `json:"push_keys"`
-}
+type serializableUserLoginMetadata UserLoginMetadata
 
 func (ulm *UserLoginMetadata) CopyFrom(other any) {
 	otherULM, ok := other.(*UserLoginMetadata)
@@ -187,31 +185,23 @@ func (ulm *UserLoginMetadata) CopyFrom(other any) {
 func (ulm *UserLoginMetadata) MarshalJSON() ([]byte, error) {
 	ulm.lock.RLock()
 	defer ulm.lock.RUnlock()
-	return json.Marshal(serializableUserLoginMetadata{
-		Session:            ulm.Session,
-		SelfParticipantIDs: ulm.selfParticipantIDs,
-		SimMetadata:        ulm.simMetadata,
-		Settings:           ulm.Settings,
-		IDPrefix:           ulm.IDPrefix,
-		PushKeys:           ulm.PushKeys,
-	})
+	return json.Marshal((*serializableUserLoginMetadata)(ulm))
 }
 
 func (ulm *UserLoginMetadata) UnmarshalJSON(data []byte) error {
-	var sulm serializableUserLoginMetadata
-	err := json.Unmarshal(data, &sulm)
-	if err != nil {
-		return err
-	}
 	ulm.lock.Lock()
 	defer ulm.lock.Unlock()
-	ulm.Session = sulm.Session
-	ulm.selfParticipantIDs = sulm.SelfParticipantIDs
-	ulm.simMetadata = sulm.SimMetadata
-	ulm.Settings = sulm.Settings
-	ulm.IDPrefix = sulm.IDPrefix
-	ulm.PushKeys = sulm.PushKeys
-	return nil
+	ulm.clearUnlocked()
+	return json.Unmarshal(data, (*serializableUserLoginMetadata)(ulm))
+}
+
+func (ulm *UserLoginMetadata) clearUnlocked() {
+	ulm.Session = nil
+	ulm.SelfParticipantIDs = nil
+	ulm.SIMMetadata = nil
+	ulm.Settings = UserSettings{}
+	ulm.IDPrefix = ""
+	ulm.PushKeys = nil
 }
 
 func (ulm *UserLoginMetadata) AddSelfParticipantID(id string) bool {
@@ -220,8 +210,8 @@ func (ulm *UserLoginMetadata) AddSelfParticipantID(id string) bool {
 	}
 	ulm.lock.Lock()
 	defer ulm.lock.Unlock()
-	if !slices.Contains(ulm.selfParticipantIDs, id) {
-		ulm.selfParticipantIDs = append(ulm.selfParticipantIDs, id)
+	if !slices.Contains(ulm.SelfParticipantIDs, id) {
+		ulm.SelfParticipantIDs = append(ulm.SelfParticipantIDs, id)
 		return true
 	}
 	return false
@@ -230,20 +220,20 @@ func (ulm *UserLoginMetadata) AddSelfParticipantID(id string) bool {
 func (ulm *UserLoginMetadata) IsSelfParticipantID(id string) bool {
 	ulm.lock.RLock()
 	defer ulm.lock.RUnlock()
-	return slices.Contains(ulm.selfParticipantIDs, id)
+	return slices.Contains(ulm.SelfParticipantIDs, id)
 }
 
 func (ulm *UserLoginMetadata) SIMCount() int {
 	ulm.lock.RLock()
 	defer ulm.lock.RUnlock()
-	return len(ulm.simMetadata)
+	return len(ulm.SIMMetadata)
 }
 
 func (ulm *UserLoginMetadata) GetSIMsForBridgeState() []bridgeStateSIMMeta {
 	ulm.lock.RLock()
 	defer ulm.lock.RUnlock()
-	data := make([]bridgeStateSIMMeta, 0, len(ulm.simMetadata))
-	for _, sim := range ulm.simMetadata {
+	data := make([]bridgeStateSIMMeta, 0, len(ulm.SIMMetadata))
+	for _, sim := range ulm.SIMMetadata {
 		data = append(data, bridgeStateSIMMeta{
 			CarrierName:   sim.GetSIMData().GetCarrierName(),
 			ColorHex:      sim.GetSIMData().GetColorHex(),
@@ -261,13 +251,13 @@ func (ulm *UserLoginMetadata) GetSIMsForBridgeState() []bridgeStateSIMMeta {
 func (ulm *UserLoginMetadata) GetSIMs() []*gmproto.SIMCard {
 	ulm.lock.RLock()
 	defer ulm.lock.RUnlock()
-	return maps.Values(ulm.simMetadata)
+	return maps.Values(ulm.SIMMetadata)
 }
 
 func (ulm *UserLoginMetadata) GetSIM(participantID string) *gmproto.SIMCard {
 	ulm.lock.Lock()
 	defer ulm.lock.Unlock()
-	return ulm.simMetadata[participantID]
+	return ulm.SIMMetadata[participantID]
 }
 
 func (ulm *UserLoginMetadata) SetSIMs(sims []*gmproto.SIMCard) bool {
@@ -278,13 +268,13 @@ func (ulm *UserLoginMetadata) SetSIMs(sims []*gmproto.SIMCard) bool {
 	for _, sim := range sims {
 		participantID := sim.GetSIMParticipant().GetID()
 		newMap[sim.GetSIMParticipant().GetID()] = sim
-		if !slices.Contains(ulm.selfParticipantIDs, participantID) {
-			ulm.selfParticipantIDs = append(ulm.selfParticipantIDs, participantID)
+		if !slices.Contains(ulm.SelfParticipantIDs, participantID) {
+			ulm.SelfParticipantIDs = append(ulm.SelfParticipantIDs, participantID)
 			participantIDsChanged = true
 		}
 	}
-	oldMap := ulm.simMetadata
-	ulm.simMetadata = newMap
+	oldMap := ulm.SIMMetadata
+	ulm.SIMMetadata = newMap
 	if participantIDsChanged || len(newMap) != len(oldMap) {
 		return true
 	}

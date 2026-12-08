@@ -210,7 +210,7 @@ func runLogin(log zerolog.Logger, args []string) error {
 	auth := libgm.NewAuthData()
 	auth.SetCookies(cookies)
 	auth.AuthUser = authUser
-	client := libgm.NewClient(auth, nil, log.With().Str("component", "libgm").Logger())
+	client := newClient(auth, log.With().Str("component", "libgm").Logger())
 	client.SetEventHandler(func(evt any) {
 		log.Debug().Type("event_type", evt).Msg("Pairing event")
 	})
@@ -231,6 +231,8 @@ func runLogin(log zerolog.Logger, args []string) error {
 	})
 	if errors.Is(err, libgm.ErrNoDevicesFound) {
 		return fmt.Errorf("%w for %s\n%s", err, account, noDevicesHelp)
+	} else if err != nil && strings.Contains(err.Error(), "CLIENT_ATTESTATION") {
+		return fmt.Errorf("pair: %w\n%s", err, attestationHelp)
 	} else if err != nil {
 		return fmt.Errorf("pair: %w", err)
 	}
@@ -262,7 +264,7 @@ func runRefreshCookies(log zerolog.Logger, args []string) error {
 
 	// Prove the cookies reach the paired account before overwriting the saved
 	// session with them.
-	client := libgm.NewClient(auth, nil, log.With().Str("component", "libgm").Logger())
+	client := newClient(auth, log.With().Str("component", "libgm").Logger())
 	defer client.Disconnect()
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
@@ -280,6 +282,15 @@ func runRefreshCookies(log zerolog.Logger, args []string) error {
 const refreshedCookiesHelp = `A running daemon holds the session it started with, so press r in the
 messages panel to pick this up (or restart the shell).
 `
+
+// attestationHelp explains a pairing the phone refused for want of client
+// attestation, which libgm cannot provide. Google Messages beta builds from
+// late August 2026 on demand it; the stable build did not as of November 2026.
+// See https://github.com/mautrix/gmessages/issues/91.
+const attestationHelp = `
+The phone asked for client attestation, which this client cannot provide.
+That comes from a Google Messages beta build. Leave the beta in the Play
+Store, install the stable Google Messages, and run login again.`
 
 const noDevicesHelp = `
 Google has no phone registered against that account. Either:
@@ -479,7 +490,7 @@ func runUnpair(log zerolog.Logger) error {
 	if err != nil {
 		return err
 	}
-	client := libgm.NewClient(auth, nil, log.With().Str("component", "libgm").Logger())
+	client := newClient(auth, log.With().Str("component", "libgm").Logger())
 	if err = client.UnpairGaia(context.Background()); err != nil {
 		log.Err(err).Msg("Failed to revoke pairing with Google; deleting the local session anyway")
 	}

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -55,7 +56,7 @@ var errNotSentYet = errors.New("Google has not sent this attachment yet")
 // mediaDownloader is the slice of libgm that fetching attachments needs, so
 // the fetching can be tested without a phone.
 type mediaDownloader interface {
-	DownloadMedia(mediaID string, decryptionKey []byte) ([]byte, error)
+	DownloadMedia(ctx context.Context, mediaID string, decryptionKey []byte) (io.ReadCloser, error)
 	GetFullSizeImage(ctx context.Context, messageID, actionMessageID string) (*gmproto.GetFullSizeImageResponse, error)
 }
 
@@ -452,8 +453,8 @@ func (b *Bridge) downloadInBackground(ctx context.Context, messages []Message) {
 // Asking is what fetches an attachment the user cleared from the cache, and
 // what fetches one too large or of the wrong kind to fetch unasked.
 //
-// libgm's download is not context-aware, so ctx bounds when the work is
-// started rather than how long the transfer may take.
+// The transfer runs under no caller's context (see downloadAll), so ctx bounds
+// when the work is started rather than how long the transfer may take.
 func (b *Bridge) FetchMedia(ctx context.Context, conversationID, messageID string, index int) (Media, error) {
 	key := attachmentKey{messageID, index}
 	done, first := b.claimDownload(key)
@@ -493,6 +494,19 @@ func (b *Bridge) FetchMedia(ctx context.Context, conversationID, messageID strin
 	return media, describeErr
 }
 
+// downloadAll fetches one file whole. The transfer runs under no caller's
+// context: callers after the same attachment wait on one download (see
+// claimDownload), so one of them giving up must not end it for the rest. The
+// HTTP client's own time limit still bounds it.
+func (b *Bridge) downloadAll(mediaID string, decryptionKey []byte) ([]byte, error) {
+	body, err := b.downloads.DownloadMedia(context.Background(), mediaID, decryptionKey)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	return io.ReadAll(body)
+}
+
 // download fetches the best file Google has sent for an attachment and records
 // it. A thumbnail is what is fetched while the full id is missing, and the
 // full size is asked for on the way.
@@ -500,7 +514,7 @@ func (b *Bridge) download(row attachment) error {
 	described := Media{Mime: row.Mime}
 	switch {
 	case row.MediaID != "" && len(row.DecryptionKey) > 0:
-		data, err := b.downloads.DownloadMedia(row.MediaID, row.DecryptionKey)
+		data, err := b.downloadAll(row.MediaID, row.DecryptionKey)
 		if err != nil {
 			return err
 		}
@@ -514,7 +528,7 @@ func (b *Bridge) download(row attachment) error {
 		}})
 	case row.ThumbnailID != "" && len(row.ThumbnailKey) > 0:
 		if row.ThumbnailPath == "" || !fileExists(row.ThumbnailPath) {
-			data, err := b.downloads.DownloadMedia(row.ThumbnailID, row.ThumbnailKey)
+			data, err := b.downloadAll(row.ThumbnailID, row.ThumbnailKey)
 			if err != nil {
 				return err
 			}
@@ -630,7 +644,7 @@ func (b *Bridge) setDownloadFailed(key attachmentKey, err error) {
 
 // uploadAttachment reads a file and hands it to Google, returning what a send
 // payload carries for it.
-func (b *Bridge) uploadAttachment(path string) (*gmproto.MediaContent, error) {
+func (b *Bridge) uploadAttachment(ctx context.Context, path string) (*gmproto.MediaContent, error) {
 	resolved := expandHomePath(path)
 	data, err := os.ReadFile(resolved)
 	if err != nil {
@@ -639,7 +653,7 @@ func (b *Bridge) uploadAttachment(path string) (*gmproto.MediaContent, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("attachment %q is empty", resolved)
 	}
-	uploaded, err := b.client.UploadMedia(data, filepath.Base(resolved), fileContentType(resolved, data))
+	uploaded, err := b.client.UploadMedia(ctx, data, filepath.Base(resolved), fileContentType(resolved, data))
 	if err != nil {
 		return nil, fmt.Errorf("upload attachment: %w", err)
 	}

@@ -20,10 +20,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"strings"
+	"time"
 
-	"github.com/gabriel-vasile/mimetype"
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/ffmpeg"
+	"go.mau.fi/util/ptr"
 	"go.mau.fi/util/variationselector"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
@@ -42,6 +45,8 @@ var (
 	_ bridgev2.ReadReceiptHandlingNetworkAPI = (*GMClient)(nil)
 	_ bridgev2.TypingHandlingNetworkAPI      = (*GMClient)(nil)
 	_ bridgev2.DeleteChatHandlingNetworkAPI  = (*GMClient)(nil)
+	_ bridgev2.UserBlockingNetworkAPI        = (*GMClient)(nil)
+	_ bridgev2.RoomNameHandlingNetworkAPI    = (*GMClient)(nil)
 )
 
 var _ bridgev2.TransactionIDGeneratingNetwork = (*GMConnector)(nil)
@@ -68,27 +73,65 @@ func (gc *GMClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 		Str("participant_id", req.GetMessagePayload().GetParticipantID()).
 		Msg("Sending Matrix message to Google Messages")
 	resp, err := gc.Client.SendMessage(ctx, req)
+	for attempt := 0; err == nil && isTransientSendFailure(resp.Status) && attempt < len(sendRetryBackoff); attempt++ {
+		zerolog.Ctx(ctx).Warn().
+			Str("response_status", resp.GetStatus().String()).
+			Int("attempt", attempt+1).
+			Dur("retry_in", sendRetryBackoff[attempt]).
+			Msg("Phone rejected message send with transient status, retrying")
+		select {
+		case <-ctx.Done():
+			msg.RemovePending(txnID)
+			return nil, ctx.Err()
+		case <-time.After(sendRetryBackoff[attempt]):
+		}
+		resp, err = gc.Client.SendMessage(ctx, req)
+	}
 	if err != nil {
 		if errors.Is(err, libgm.ErrPhoneNotResponding) {
 			// The server accepted the message, so the phone may still send it whenever
 			// it comes back online. Keep the pending entry so the remote echo can
 			// resolve the original event (and correct the failure status) if that happens.
-			return nil, bridgev2.WrapErrorInStatus(err).
-				WithMessage(PhoneNotRespondingMessage).
-				WithErrorReason(event.MessageStatusTooOld).
-				WithSendNotice(true)
+			gc.trackPendingSend(txnID, req.GetConversationID())
+		} else {
+			msg.RemovePending(txnID)
 		}
-		msg.RemovePending(txnID)
-		return nil, err
+		return nil, wrapSendError(err)
 	} else if resp.Status != gmproto.SendMessageResponse_SUCCESS {
+		zerolog.Ctx(ctx).Warn().
+			Str("response_status", resp.GetStatus().String()).
+			Str("google_account_switch", resp.GetGoogleAccountSwitch().GetAccount()).
+			Msg("Phone rejected message send")
 		msg.RemovePending(txnID)
-		return nil, bridgev2.WrapErrorInStatus((*responseStatusError)(resp)).
-			WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+		rse := (*responseStatusError)(resp)
+		msgStatus := bridgev2.WrapErrorInStatus(rse).
+			WithIsCertain(!isTransientSendFailure(resp.Status)).WithSendNotice(true).WithErrorAsMessage()
+		if rse.needsUserAction() {
+			msgStatus = msgStatus.WithStatus(event.MessageStatusFail)
+		} else if resp.Status == gmproto.SendMessageResponse_FAILURE_2 && gc.phoneHasNoSIM.Load() {
+			msgStatus = msgStatus.WithMessage(NoSIMMessage)
+		}
+		return nil, msgStatus
 	}
+	gc.trackPendingSend(txnID, req.GetConversationID())
 	return &bridgev2.MatrixMessageResponse{Pending: true}, nil
 }
 
+var sendRetryBackoff = []time.Duration{3 * time.Second, 8 * time.Second, 20 * time.Second}
+
+func isTransientSendFailure(status gmproto.SendMessageResponse_Status) bool {
+	switch status {
+	case gmproto.SendMessageResponse_FAILURE_2, gmproto.SendMessageResponse_FAILURE_3:
+		return true
+	default:
+		return false
+	}
+}
+
 func (gc *GMClient) handleRemoteEcho(rawEvt bridgev2.RemoteMessage, dbMessage *database.Message) (saveMessage bool, statusErr error) {
+	if txnEvt, ok := rawEvt.(bridgev2.RemoteMessageWithTransactionID); ok {
+		gc.untrackPendingSend(txnEvt.GetTransactionID())
+	}
 	var meta *MessageMetadata
 	switch evt := rawEvt.(type) {
 	case *MessageEvent:
@@ -96,6 +139,7 @@ func (gc *GMClient) handleRemoteEcho(rawEvt bridgev2.RemoteMessage, dbMessage *d
 		meta = &MessageMetadata{
 			IsOutgoing:      true,
 			Type:            evt.GetMessageStatus().GetStatus(),
+			MessageType:     evt.Message.GetType(),
 			TextHash:        textHash,
 			GlobalPartCount: len(evt.MessageInfo),
 		}
@@ -122,17 +166,24 @@ func (gc *GMClient) handleRemoteEcho(rawEvt bridgev2.RemoteMessage, dbMessage *d
 	default:
 		panic(fmt.Errorf("unexpected event type in remote echo handler: %T", rawEvt))
 	}
+	if meta == nil {
+		return true, bridgev2.ErrNoStatus
+	}
 	if gc.Main.br.Config.OutgoingMessageReID {
 		meta.OrigMXID = dbMessage.MXID
 	}
 	dbMessage.Metadata = meta
+	if meta.IsOutgoing && isSuccessfullySentStatus(meta.Type) {
+		meta.MSSSent = true
+		return true, nil
+	}
 	return true, bridgev2.ErrNoStatus
 }
 
 func (gc *GMClient) ConvertMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage, txnID networkid.TransactionID) (*gmproto.SendMessageRequest, error) {
 	portalMeta := msg.Portal.Metadata.(*PortalMetadata)
 	sim := gc.GetSIM(msg.Portal)
-	conversationID, err := gc.ParsePortalID(msg.Portal.ID)
+	conversationID, err := gc.conversationIDForPortal(ctx, msg.Portal)
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +203,11 @@ func (gc *GMClient) ConvertMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 			portalMeta.ForceRCS,
 		Reply: nil,
 	}
-	if msg.ReplyTo != nil {
+	if msg.ReplyTo != nil && msg.ReplyTo.Metadata.(*MessageMetadata).IsSMSOrMMS() {
+		zerolog.Ctx(ctx).Debug().
+			Str("reply_to_id", string(msg.ReplyTo.ID)).
+			Msg("Sending reply to SMS/MMS message without reply metadata")
+	} else if msg.ReplyTo != nil {
 		replyToID, err := gc.ParseMessageID(msg.ReplyTo.ID)
 		if err != nil {
 			return nil, fmt.Errorf("%w in reply to event", err)
@@ -200,7 +255,7 @@ func (gc *GMClient) reuploadMedia(ctx context.Context, content *event.MessageEve
 		return nil, fmt.Errorf("%w: %w", bridgev2.ErrMediaDownloadFailed, err)
 	}
 	if content.Info.MimeType == "" {
-		content.Info.MimeType = mimetype.Detect(data).String()
+		content.Info.MimeType = http.DetectContentType(data)
 	}
 	fileName := content.Body
 	if content.FileName != "" {
@@ -214,14 +269,17 @@ func (gc *GMClient) reuploadMedia(ctx context.Context, content *event.MessageEve
 		fileName += ".m4a"
 		content.Info.MimeType = "audio/mp4"
 	}
-	resp, err := gc.Client.UploadMedia(data, fileName, content.Info.MimeType)
+	resp, err := gc.Client.UploadMedia(ctx, data, fileName, content.Info.MimeType)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", bridgev2.ErrMediaReuploadFailed, err)
 	}
 	return resp, nil
 }
 
-var ErrNonSuccessResponse = bridgev2.WrapErrorInStatus(errors.New("got non-success response")).WithErrorAsMessage().WithSendNotice(true)
+var ErrNonSuccessResponse = bridgev2.WrapErrorInStatus(errors.New("got non-success response")).
+	WithMessage("Google Messages on your phone rejected the request").
+	WithIsCertain(true).
+	WithSendNotice(true)
 
 func (gc *GMClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.MatrixMessageRemove) error {
 	if gc.Client == nil {
@@ -233,7 +291,7 @@ func (gc *GMClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2
 	}
 	resp, err := gc.Client.DeleteMessage(ctx, msgID)
 	if err != nil {
-		return err
+		return wrapSendError(err)
 	} else if !resp.Success {
 		return ErrNonSuccessResponse
 	}
@@ -266,7 +324,7 @@ func (gc *GMClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Matr
 		SIMPayload:   gc.GetSIM(msg.Portal).GetSIMData().GetSIMPayload(),
 	})
 	if err != nil {
-		return nil, err
+		return nil, wrapSendError(err)
 	} else if !resp.Success {
 		return nil, ErrNonSuccessResponse
 	}
@@ -285,9 +343,10 @@ func (gc *GMClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev
 		MessageID:    msgID,
 		ReactionData: gmproto.MakeReactionData(msg.TargetReaction.Emoji),
 		Action:       gmproto.SendReactionRequest_REMOVE,
+		SIMPayload:   gc.GetSIM(msg.Portal).GetSIMData().GetSIMPayload(),
 	})
 	if err != nil {
-		return err
+		return wrapSendError(err)
 	} else if !resp.Success {
 		return ErrNonSuccessResponse
 	}
@@ -309,7 +368,7 @@ func (gc *GMClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.M
 	if targetMessage == nil {
 		return fmt.Errorf("read receipt target not found")
 	}
-	convID, err := gc.ParsePortalID(msg.Portal.ID)
+	convID, err := gc.conversationIDForPortal(ctx, msg.Portal)
 	if err != nil {
 		return err
 	}
@@ -321,56 +380,174 @@ func (gc *GMClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.M
 }
 
 func (gc *GMClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.MatrixTyping) error {
-	if !msg.IsTyping {
+	if msg.Portal.Metadata.(*PortalMetadata).Type != gmproto.ConversationType_RCS ||
+		(msg.IsTyping && gc.Meta.Settings.SettingsReceived && !gc.Meta.Settings.TypingNotifications) {
 		return nil
 	}
 	if gc.Client == nil {
 		return bridgev2.ErrNotLoggedIn
 	}
-	convID, err := gc.ParsePortalID(msg.Portal.ID)
+	convID, err := gc.conversationIDForPortal(ctx, msg.Portal)
 	if err != nil {
 		return err
 	}
-	return gc.Client.SetTyping(ctx, convID, gc.GetSIM(msg.Portal).GetSIMData().GetSIMPayload())
+	return gc.Client.SetTyping(ctx, convID, msg.IsTyping, gc.GetSIM(msg.Portal).GetSIMData().GetSIMPayload())
+}
+
+func (gc *GMClient) findPhoneForConversation(ctx context.Context, portal *bridgev2.Portal, convID string) (phone string, alreadyDeleted bool, err error) {
+	if portal.RoomType == database.RoomTypeDM {
+		if portal.OtherUserID != "" {
+			ghost, err := gc.Main.br.GetExistingGhostByID(ctx, portal.OtherUserID)
+			if err != nil {
+				return "", false, fmt.Errorf("failed to get ghost: %w", err)
+			}
+			if ghost != nil {
+				phone = ghost.Metadata.(*GhostMetadata).Phone
+			}
+		}
+		if phone == "" {
+			conv, err := gc.Client.GetConversation(ctx, convID)
+			if err != nil {
+				return "", false, fmt.Errorf("failed to get conversation for phone number: %w", err)
+			}
+			if conv == nil || conv.GetStatus() == gmproto.ConversationStatus_DELETED {
+				return "", true, nil
+			}
+			for _, pcp := range conv.Participants {
+				if pcp.IsVisible && !pcp.IsMe && pcp.ID.Number != "" {
+					phone = pcp.ID.Number
+					break
+				}
+			}
+		}
+	}
+	return phone, false, nil
 }
 
 func (gc *GMClient) HandleMatrixDeleteChat(ctx context.Context, chat *bridgev2.MatrixDeleteChat) error {
 	if gc.Client == nil {
 		return bridgev2.ErrNotLoggedIn
 	}
-	convID, err := gc.ParsePortalID(chat.Portal.ID)
+	convID, err := gc.conversationIDForPortal(ctx, chat.Portal)
 	if err != nil {
 		return err
 	}
-	var phone string
-	if chat.Portal.RoomType == database.RoomTypeDM {
-		ghost, err := gc.Main.br.GetExistingGhostByID(ctx, chat.Portal.OtherUserID)
-		if err != nil {
-			return fmt.Errorf("failed to get ghost: %w", err)
-		}
-		if ghost == nil {
-			return fmt.Errorf("ghost not found for user %s", chat.Portal.OtherUserID)
-		}
-		phone = ghost.Metadata.(*GhostMetadata).Phone
-		if phone == "" {
-			// Fallback: fetch conversation from Google to get phone number
-			if conv, err := gc.Client.GetConversation(ctx, convID); err != nil {
-				return fmt.Errorf("failed to get conversation for phone number: %w", err)
-			} else if conv != nil {
-				for _, pcp := range conv.Participants {
-					if pcp.IsVisible && !pcp.IsMe && pcp.ID.Number != "" {
-						phone = pcp.ID.Number
-						break
-					}
-				}
-			}
-		}
-		if phone == "" {
-			return fmt.Errorf("phone number not available for conversation %s", convID)
-		}
+	phone, alreadyDeleted, err := gc.findPhoneForConversation(ctx, chat.Portal, convID)
+	if err != nil {
+		return wrapSendError(err)
+	} else if alreadyDeleted {
+		zerolog.Ctx(ctx).Debug().
+			Str("conversation_id", convID).
+			Msg("Conversation not found on phone, skipping remote delete")
+		return nil
+	} else if phone == "" {
+		zerolog.Ctx(ctx).Warn().
+			Str("conversation_id", convID).
+			Msg("Phone number not available for conversation, attempting delete without it")
 	}
-	if err := gc.Client.DeleteConversation(ctx, convID, phone); err != nil {
-		return err
+	if err = gc.Client.DeleteConversation(ctx, convID, phone); err != nil {
+		return wrapSendError(err)
 	}
 	return nil
+}
+
+var ErrReportSpamWithoutBlock = bridgev2.WrapErrorInStatus(errors.New("spam reporting requires blocking the user")).
+	WithMessage("reporting spam without blocking isn't supported on Google Messages").
+	WithErrorReason(event.MessageStatusUnsupported).
+	WithStatus(event.MessageStatusFail).
+	WithIsCertain(true)
+
+var ErrConversationNotOnPhone = bridgev2.WrapErrorInStatus(errors.New("conversation not found on phone")).
+	WithMessage("this chat no longer exists on your phone").
+	WithStatus(event.MessageStatusFail).
+	WithIsCertain(true)
+
+func (gc *GMClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2.MatrixBlockUser) error {
+	if gc.Client == nil {
+		return bridgev2.ErrNotLoggedIn
+	}
+	if msg.Content.ReportSpam && !msg.Content.Block {
+		return ErrReportSpamWithoutBlock
+	}
+	convID, err := gc.conversationIDForPortal(ctx, msg.Portal)
+	if err != nil {
+		return err
+	}
+	action := gmproto.ConversationActionStatus_UNBLOCK
+	var action5 *gmproto.ConversationAction5
+	if msg.Content.Block {
+		action5 = &gmproto.ConversationAction5{Field2: true}
+		action = gmproto.ConversationActionStatus_BLOCK
+		if msg.Content.ReportSpam {
+			action = gmproto.ConversationActionStatus_BLOCK_AND_REPORT
+		}
+	}
+	phone, alreadyDeleted, err := gc.findPhoneForConversation(ctx, msg.Portal, convID)
+	if err != nil {
+		return wrapSendError(err)
+	} else if alreadyDeleted {
+		return ErrConversationNotOnPhone
+	} else if phone == "" {
+		zerolog.Ctx(ctx).Warn().
+			Str("conversation_id", convID).
+			Msg("Phone number not available for conversation, attempting block without it")
+	}
+	resp, err := gc.Client.UpdateConversation(ctx, &gmproto.UpdateConversationRequest{
+		Action:         action,
+		ConversationID: convID,
+		Action5:        action5,
+		Data: &gmproto.UpdateConversationRequest_DeleteData{DeleteData: &gmproto.DeleteConversationData{
+			ConversationID: convID,
+			Phone:          ptr.NonZero(phone),
+		}},
+	})
+	if err != nil {
+		return wrapSendError(err)
+	}
+	if !resp.GetSuccess() {
+		return ErrNonSuccessResponse
+	}
+	return nil
+}
+
+var ErrRenameNotRCSGroup = bridgev2.WrapErrorInStatus(errors.New("only RCS group chats can be renamed")).
+	WithErrorAsMessage().
+	WithErrorReason(event.MessageStatusUnsupported).
+	WithStatus(event.MessageStatusFail).
+	WithIsCertain(true).
+	WithSendNotice(true)
+
+var ErrEmptyGroupName = bridgev2.WrapErrorInStatus(errors.New("group names can't be empty")).
+	WithErrorAsMessage().
+	WithErrorReason(event.MessageStatusUnsupported).
+	WithStatus(event.MessageStatusFail).
+	WithIsCertain(true).
+	WithSendNotice(true)
+
+func (gc *GMClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2.MatrixRoomName) (bool, error) {
+	if gc.Client == nil {
+		return false, bridgev2.ErrNotLoggedIn
+	}
+	if msg.Portal.RoomType == database.RoomTypeDM || msg.Portal.Metadata.(*PortalMetadata).Type != gmproto.ConversationType_RCS {
+		return false, ErrRenameNotRCSGroup
+	} else if strings.TrimSpace(msg.Content.Name) == "" {
+		return false, ErrEmptyGroupName
+	}
+	convID, err := gc.conversationIDForPortal(ctx, msg.Portal)
+	if err != nil {
+		return false, err
+	}
+	resp, err := gc.Client.UpdateConversation(ctx, &gmproto.UpdateConversationRequest{
+		Action:         gmproto.ConversationActionStatus_RENAME_GROUP,
+		ConversationID: convID,
+		Data: &gmproto.UpdateConversationRequest_RenameData{RenameData: &gmproto.RenameGroupData{
+			Name: msg.Content.Name,
+		}},
+	})
+	if err != nil {
+		return false, wrapSendError(err)
+	} else if !resp.GetSuccess() {
+		return false, ErrNonSuccessResponse
+	}
+	return false, nil
 }

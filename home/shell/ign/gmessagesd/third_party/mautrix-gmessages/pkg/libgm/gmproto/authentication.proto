@@ -90,6 +90,7 @@ message GaiaPairingRequestContainer {
     bytes data = 4;
     int32 proposedVerificationCodeVersion = 5;
     int32 proposedKeyDerivationVersion = 6;
+    string privateAPIConfirmation = 8;
 }
 
 enum GaiaPairingErrorCode {
@@ -125,6 +126,10 @@ enum GaiaPairingErrorCode {
     CMS_BACKUP_KEY_NOT_FOUND = 29;
     UNABLE_TO_ENCRYPT_CMS_BACKUP_KEY = 30;
     UNABLE_TO_DECRYPT_CMS_BACKUP_KEY = 31;
+    CLIENT_ATTESTATION_MISSING = 32;
+    CLIENT_ATTESTATION_MISMATCH = 33;
+    SI_RESPONSE_FROM_UNEXPECTED_PHONE_REGISTRATION_ID = 34;
+    CLIENT_ATTESTATION_REVISION_MISMATCH = 35;
 }
 
 message GaiaPairingResponseContainer {
@@ -135,6 +140,7 @@ message GaiaPairingResponseContainer {
     bytes data = 5;
     int32 confirmedVerificationCodeVersion = 6;
     int32 confirmedKeyDerivationVersion = 7;
+    bytes unknownBytes = 8;
 }
 
 message RevokeGaiaPairingRequest {
@@ -155,8 +161,9 @@ message RPCGaiaData {
         message Item4 {
             message Item8 {
                 int32 unknownInt1 = 1; // present for destination device?
-                int32 unknownTimestamp = 2; // present for destination device?
+                uint64 unknownTimestamp = 2; // present for destination device?
                 bytes unknownBytes = 3; // present for local device?
+                int32 unknownInt2 = 4; // present for destination device?
             }
             string destOrSourceUUID = 1 [(pblite.pblite_binary) = true];
             int32 unknownInt3 = 3; // 1 for destination device, 6 for local device?

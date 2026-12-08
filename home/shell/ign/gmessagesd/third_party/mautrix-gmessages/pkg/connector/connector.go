@@ -18,6 +18,7 @@ package connector
 
 import (
 	"context"
+	"fmt"
 
 	"maunium.net/go/mautrix/bridgev2"
 
@@ -35,7 +36,7 @@ type GMConnector struct {
 var _ bridgev2.NetworkConnector = (*GMConnector)(nil)
 
 func (gc *GMConnector) Init(bridge *bridgev2.Bridge) {
-	gc.DB = gmdb.New(bridge.DB.Database, bridge.Log.With().Str("db_section", "gmessages").Logger())
+	gc.DB = gmdb.New(bridge.ID, bridge.DB.Database, bridge.Log.With().Str("db_section", "gmessages").Logger())
 	gc.br = bridge
 
 	util.BrowserDetailsMessage.OS = gc.Config.DeviceMeta.OS
@@ -54,7 +55,14 @@ func (gc *GMConnector) Init(bridge *bridgev2.Bridge) {
 }
 
 func (gc *GMConnector) Start(ctx context.Context) error {
-	return gc.DB.Upgrade(ctx)
+	if err := gc.DB.Upgrade(ctx); err != nil {
+		return err
+	}
+	err := gc.migratePortalsToUnstableIDs(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to revert stable ID migration: %w", err)
+	}
+	return nil
 }
 
 func (gc *GMConnector) GetName() bridgev2.BridgeName {

@@ -22,6 +22,7 @@ import (
 
 	"go.mau.fi/util/ffmpeg"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/event"
 
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
@@ -48,6 +49,7 @@ var generalCaps = &bridgev2.NetworkGeneralCapabilities{
 			// TODO allow choosing rcs or mms?
 			"group": {
 				TypeDescription: "mms/rcs group",
+				Name:            bridgev2.GroupFieldCapability{Allowed: true},
 				Participants:    bridgev2.GroupFieldCapability{Allowed: true, Required: true, MinLength: 2, SkipIdentifierValidation: true},
 			},
 		},
@@ -59,7 +61,7 @@ func (gc *GMConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (gc *GMConnector) GetBridgeInfoVersion() (info, caps int) {
-	return 1, 5
+	return 3, 8
 }
 
 // The phone will compress outgoing media on MMS, so we don't need to limit it
@@ -74,7 +76,7 @@ func supportedIfFFmpeg() event.CapabilitySupportLevel {
 }
 
 func capID(chatType string) string {
-	base := "fi.mau.gmessages.capabilities.2025_10_27." + chatType
+	base := "fi.mau.gmessages.capabilities.2026_11_09." + chatType
 	if ffmpeg.Supported() {
 		return base + "+ffmpeg"
 	}
@@ -125,28 +127,37 @@ var rcsCaps = &event.RoomFeatures{
 	File: event.FileFeatureMap{
 		event.MsgImage: {
 			MimeTypes: imageMimes,
+			Caption:   event.CapLevelRejected,
 			MaxSize:   MaxFileSize,
 		},
 		event.MsgAudio: {
 			MimeTypes: audioMimes,
+			Caption:   event.CapLevelRejected,
 			MaxSize:   MaxFileSize,
 		},
 		event.MsgVideo: {
 			MimeTypes: videoMimes,
+			Caption:   event.CapLevelRejected,
 			MaxSize:   MaxFileSize,
 		},
 		event.MsgFile: {
 			MimeTypes: fileMimes,
+			Caption:   event.CapLevelRejected,
 			MaxSize:   MaxFileSize,
 		},
 		event.CapMsgVoice: {
 			MimeTypes: voiceMimes,
+			Caption:   event.CapLevelRejected,
 			MaxSize:   MaxFileSize,
 		},
 		event.CapMsgGIF: {
 			MimeTypes: gifMimes,
+			Caption:   event.CapLevelRejected,
 			MaxSize:   MaxFileSize,
 		},
+	},
+	State: event.StateFeatureMap{
+		event.StateRoomName.Type: {Level: event.CapLevelFullySupported},
 	},
 	Reply:               event.CapLevelFullySupported,
 	DeleteForMe:         true,
@@ -197,10 +208,29 @@ var smsCaps = &event.RoomFeatures{
 	DeleteChat:    true,
 }
 
+var smsDMCaps, rcsDMCaps *event.RoomFeatures
+
+func init() {
+	smsDMCaps = smsCaps.Clone()
+	smsDMCaps.ID += "+dm"
+	smsDMCaps.BlockUser = true
+	smsDMCaps.ReportSpam = true
+	rcsDMCaps = rcsCaps.Clone()
+	rcsDMCaps.ID += "+dm"
+	rcsDMCaps.State = nil
+	rcsDMCaps.BlockUser = true
+	rcsDMCaps.ReportSpam = true
+}
+
 func (gc *GMClient) GetCapabilities(ctx context.Context, portal *bridgev2.Portal) *event.RoomFeatures {
 	if portal.Metadata.(*PortalMetadata).Type == gmproto.ConversationType_RCS {
+		if portal.RoomType == database.RoomTypeDM {
+			return rcsDMCaps
+		}
 		return rcsCaps
-	} else {
-		return smsCaps
 	}
+	if portal.RoomType == database.RoomTypeDM {
+		return smsDMCaps
+	}
+	return smsCaps
 }

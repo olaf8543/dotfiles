@@ -72,7 +72,7 @@ func probeAccount(cookies map[string]string, index int, log zerolog.Logger) acco
 	auth := libgm.NewAuthData()
 	auth.SetCookies(maps.Clone(cookies))
 	auth.AuthUser = index
-	client := libgm.NewClient(auth, nil, log.With().Str("component", "libgm").Int("authuser", index).Logger())
+	client := newClient(auth, log.With().Str("component", "libgm").Int("authuser", index).Logger())
 	defer client.Disconnect()
 
 	if err := client.FetchConfig(ctx); err != nil {

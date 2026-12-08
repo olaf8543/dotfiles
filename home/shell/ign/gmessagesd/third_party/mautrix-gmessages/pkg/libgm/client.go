@@ -6,9 +6,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"net"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/exhttp"
 
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/crypto"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/events"
@@ -35,14 +38,15 @@ type AuthData struct {
 	Mobile  *gmproto.Device `json:"mobile,omitempty"`
 	// Key used to authenticate with the server
 	TachyonAuthToken []byte    `json:"tachyon_token,omitempty"`
-	TachyonExpiry    time.Time `json:"tachyon_expiry,omitempty"`
+	TachyonExpiry    time.Time `json:"tachyon_expiry,omitzero"`
 	TachyonTTL       int64     `json:"tachyon_ttl,omitempty"`
 	// Unknown encryption key, not used for anything
 	WebEncryptionKey []byte `json:"web_encryption_key,omitempty"`
 
-	SessionID uuid.UUID `json:"session_id,omitempty"`
-	DestRegID uuid.UUID `json:"dest_reg_id,omitempty"`
-	PairingID uuid.UUID `json:"pairing_id,omitempty"`
+	SessionID   uuid.UUID `json:"session_id,omitempty"`
+	DestRegID   uuid.UUID `json:"dest_reg_id,omitempty"`
+	DestPhoneID uint64    `json:"dest_phone_id,omitempty"`
+	PairingID   uuid.UUID `json:"pairing_id,omitempty"`
 
 	Cookies     map[string]string `json:"cookies,omitempty"`
 	CookiesLock sync.RWMutex      `json:"-"`
@@ -55,10 +59,41 @@ type AuthData struct {
 	AuthUser int `json:"auth_user,omitempty"`
 }
 
+type marshalableAuthData AuthData
+
+func (ad *AuthData) MarshalJSON() ([]byte, error) {
+	ad.CookiesLock.RLock()
+	defer ad.CookiesLock.RUnlock()
+	return json.Marshal((*marshalableAuthData)(ad))
+}
+
 func (ad *AuthData) SetCookies(cookies map[string]string) {
 	ad.CookiesLock.Lock()
 	ad.Cookies = cookies
 	ad.CookiesLock.Unlock()
+}
+
+func (ad *AuthData) CopyForRepair() *AuthData {
+	newAD := NewAuthData()
+	ad.CookiesLock.RLock()
+	newAD.Cookies = maps.Clone(ad.Cookies)
+	ad.CookiesLock.RUnlock()
+	newAD.DestPhoneID = ad.DestPhoneID
+	// LOCAL PATCH (gmessagesd): the cookies act as the same account in the
+	// copy, so it keeps the account index; without it a re-pair lands on
+	// account 0.
+	newAD.AuthUser = ad.AuthUser
+	return newAD
+}
+
+func (ad *AuthData) ClearPairing() {
+	ad.Browser = nil
+	ad.Mobile = nil
+	ad.TachyonAuthToken = nil
+	ad.TachyonExpiry = time.Time{}
+	ad.TachyonTTL = 0
+	ad.WebEncryptionKey = nil
+	ad.PairingID = uuid.Nil
 }
 
 func (ad *AuthData) AddCookiesToRequest(req *http.Request) {
@@ -125,12 +160,15 @@ type updateDedupItem struct {
 	hash [32]byte
 }
 
+const DefaultBugleDefaultCheckInterval = 2*time.Hour + 55*time.Minute
+const minBugleDefaultCheckInterval = 1 * time.Hour
+
 type Client struct {
 	Logger         zerolog.Logger
 	evHandler      EventHandler
 	sessionHandler *SessionHandler
 
-	longPollingConn io.Closer
+	longPollingConn atomic.Pointer[io.ReadCloser]
 	listenID        int
 	skipCount       int
 	disconnecting   bool
@@ -138,9 +176,12 @@ type Client struct {
 	pingInterval             time.Duration
 	alertTimeoutCount        int
 	pingShortCircuit         chan struct{}
+	phone                    phoneLiveness
 	dataReceiveCheckInterval time.Duration
 	nextDataReceiveCheck     time.Time
 	nextDataReceiveCheckLock sync.Mutex
+	lastBugleDefaultCheck    time.Time
+	bugleDefaultCheckLock    sync.Mutex
 
 	recentUpdates    [8]updateDedupItem
 	recentUpdatesPtr int
@@ -155,9 +196,8 @@ type Client struct {
 	PushKeys *PushKeys
 	Config   *gmproto.Config
 
-	httpTransport *http.Transport
-	http          *http.Client
-	lphttp        *http.Client
+	http   *http.Client
+	lphttp *http.Client
 }
 
 func NewAuthData() *AuthData {
@@ -167,14 +207,9 @@ func NewAuthData() *AuthData {
 	}
 }
 
-func NewClient(authData *AuthData, pk *PushKeys, logger zerolog.Logger) *Client {
+func NewClient(authData *AuthData, pk *PushKeys, logger zerolog.Logger, httpSettings exhttp.ClientSettings) *Client {
 	sessionHandler := &SessionHandler{
 		responseWaiters: make(map[string]chan<- *IncomingRPCMessage),
-	}
-	transport := &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 20 * time.Second,
 	}
 	cli := &Client{
 		AuthData:       authData,
@@ -182,9 +217,8 @@ func NewClient(authData *AuthData, pk *PushKeys, logger zerolog.Logger) *Client 
 		Logger:         logger,
 		sessionHandler: sessionHandler,
 
-		httpTransport: transport,
-		http:          &http.Client{Transport: transport, Timeout: 2 * time.Minute},
-		lphttp:        &http.Client{Transport: transport, Timeout: 30 * time.Minute},
+		http:   httpSettings.Compile(),
+		lphttp: httpSettings.WithGlobalTimeout(30 * time.Minute).Compile(),
 
 		pingShortCircuit:         make(chan struct{}),
 		pingInterval:             1 * time.Minute,
@@ -196,21 +230,37 @@ func NewClient(authData *AuthData, pk *PushKeys, logger zerolog.Logger) *Client 
 }
 
 func (c *Client) CurrentSessionID() string {
+	if c == nil {
+		return ""
+	}
 	return c.sessionHandler.sessionID
 }
 
+var ErrClientIsNil = errors.New("client is nil")
+
+func (c *Client) getSessionHandler() *SessionHandler {
+	if c == nil {
+		return nil
+	}
+	return c.sessionHandler
+}
+
+// SetEventHandler sets the global event handler for all received data.
+// The method is called synchronously and must not make any outgoing requests or otherwise block for too long.
 func (c *Client) SetEventHandler(eventHandler EventHandler) {
-	c.evHandler = eventHandler
+	if c != nil {
+		c.evHandler = eventHandler
+	}
 }
 
 func (c *Client) SetPingInterval(interval time.Duration) {
-	if interval >= 1*time.Minute && interval < 4*time.Hour {
+	if c != nil && interval >= 1*time.Minute && interval < 4*time.Hour {
 		c.pingInterval = interval
 	}
 }
 
 func (c *Client) SetAlertTimeoutCount(count int) {
-	if count > 0 {
+	if c != nil && count > 0 {
 		c.alertTimeoutCount = count
 	}
 }
@@ -224,27 +274,18 @@ func (c *Client) SetDataReceiveCheckInterval(interval time.Duration) {
 	}
 }
 
-func (c *Client) SetProxy(proxy string) error {
-	proxyParsed, err := url.Parse(proxy)
-	if err != nil {
-		c.Logger.Fatal().Err(err).Msg("Failed to set proxy")
-	}
-	c.httpTransport.Proxy = http.ProxyURL(proxyParsed)
-	c.Logger.Debug().Any("proxy", proxyParsed.Host).Msg("SetProxy")
-	return nil
-}
-
-func (c *Client) Connect() error {
-	if c.AuthData.TachyonAuthToken == nil {
+func (c *Client) checkLoggedIn() error {
+	if c == nil {
+		return ErrClientIsNil
+	} else if c.AuthData.TachyonAuthToken == nil {
 		return fmt.Errorf("no auth token")
 	} else if c.AuthData.Browser == nil {
 		return fmt.Errorf("not logged in")
 	}
+	return nil
+}
 
-	err := c.refreshAuthToken(nil)
-	if err != nil {
-		return fmt.Errorf("failed to refresh auth token: %w", err)
-	}
+func (c *Client) startLongPolling(ctx context.Context) {
 	c.bumpNextDataReceiveCheck(10 * time.Minute)
 
 	//webEncryptionKeyResponse, err := c.GetWebEncryptionKey()
@@ -252,18 +293,34 @@ func (c *Client) Connect() error {
 	//	return fmt.Errorf("failed to get web encryption key: %w", err)
 	//}
 	//c.updateWebEncryptionKey(webEncryptionKeyResponse.GetKey())
-	go c.doLongPoll(true, false, c.postConnect)
+	go c.doLongPoll(ctx, true, false, c.postConnect)
 	c.sessionHandler.startAckInterval()
+}
+
+func (c *Client) Connect(ctx context.Context) error {
+	if err := c.checkLoggedIn(); err != nil {
+		return err
+	}
+
+	// Refresh the auth token here rather than leaving it to the long polling loop, so that
+	// callers connecting for the first time (i.e. right after logging in) find out about
+	// bad credentials synchronously.
+	err := c.refreshAuthToken(nil)
+	if err != nil {
+		if isFatalRefreshError(err) {
+			return fmt.Errorf("failed to refresh auth token: %w", err)
+		}
+		c.Logger.Warn().Err(err).Msg("Transient error refreshing auth token on connect, will retry in long polling loop")
+	}
+	c.startLongPolling(ctx)
 	return nil
 }
 
-func (c *Client) ConnectBackground() error {
-	if c.AuthData.TachyonAuthToken == nil {
-		return fmt.Errorf("no auth token")
-	} else if c.AuthData.Browser == nil {
-		return fmt.Errorf("not logged in")
+func (c *Client) ConnectBackground(ctx context.Context) error {
+	if err := c.checkLoggedIn(); err != nil {
+		return err
 	}
-	cleanExit := c.doLongPoll(true, true, nil)
+	cleanExit := c.doLongPoll(ctx, true, true, nil)
 	c.sessionHandler.sendAckRequest()
 	if !cleanExit {
 		return fmt.Errorf("polling exited uncleanly")
@@ -298,11 +355,19 @@ func (c *Client) postConnect() {
 	}
 	c.Logger.Debug().Msg("Sent set active session/get updates request")
 
+	if !c.shouldCheckBugleDefault() {
+		c.Logger.Debug().Msg("Skipping bugle default check, already checked recently")
+		return
+	}
 	doneChan := make(chan struct{})
 	go func() {
 		select {
 		case <-time.After(5 * time.Second):
 			c.Logger.Warn().Msg("Checking bugle default on connect is taking long")
+			select {
+			case c.pingShortCircuit <- struct{}{}:
+			default:
+			}
 		case <-doneChan:
 		}
 	}()
@@ -315,8 +380,22 @@ func (c *Client) postConnect() {
 	c.Logger.Debug().Bool("bugle_default", bugleRes.Success).Msg("Got is bugle default response on connect")
 }
 
+func (c *Client) shouldCheckBugleDefault() bool {
+	c.bugleDefaultCheckLock.Lock()
+	defer c.bugleDefaultCheckLock.Unlock()
+	if time.Since(c.lastBugleDefaultCheck) < minBugleDefaultCheckInterval {
+		return false
+	}
+	c.lastBugleDefaultCheck = time.Now()
+	return true
+}
+
 func (c *Client) Disconnect() {
+	if c == nil {
+		return
+	}
 	c.closeLongPolling()
+	c.sessionHandler.stopAckInterval()
 	// Fail any requests that are still waiting for a response from the phone:
 	// the responses are delivered over the long polling connection, so they can
 	// never arrive after it has been torn down.
@@ -326,25 +405,27 @@ func (c *Client) Disconnect() {
 
 func (c *Client) IsConnected() bool {
 	// TODO add better check (longPollingConn is set to nil while the polling reconnects)
-	return c.longPollingConn != nil
+	return c != nil && c.longPollingConn.Load() != nil
 }
 
 func (c *Client) IsLoggedIn() bool {
 	return c != nil && c.AuthData != nil && c.AuthData.Browser != nil && c.AuthData.HasCookies()
 }
 
-func (c *Client) Reconnect() error {
+func (c *Client) Reconnect(ctx context.Context) error {
 	c.closeLongPolling()
-	err := c.Connect()
+	err := c.checkLoggedIn()
 	if err != nil {
 		c.Logger.Err(err).Msg("Failed to reconnect")
+		c.triggerEvent(&events.ListenFatalError{Error: fmt.Errorf("failed to reconnect: %w", err)})
 		return err
 	}
+	c.startLongPolling(ctx)
 	c.Logger.Debug().Msg("Successfully reconnected to server")
 	return nil
 }
 
-func (c *Client) triggerEvent(evt interface{}) {
+func (c *Client) triggerEvent(evt any) {
 	if c.evHandler != nil {
 		c.evHandler(evt)
 	}
@@ -366,6 +447,9 @@ func (c *Client) FetchConfig(ctx context.Context) error {
 }
 
 func (c *Client) fetchConfig(ctx context.Context) (*gmproto.Config, error) {
+	if c == nil {
+		return nil, ErrClientIsNil
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, util.ConfigURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare request: %w", err)
@@ -444,6 +528,20 @@ func (c *Client) RegisterPush(ctx context.Context, keys *PushKeys) error {
 	return nil
 }
 
+func isFatalRefreshError(err error) bool {
+	if errors.Is(err, events.ErrInvalidCredentials) || errors.Is(err, events.ErrRequestedEntityNotFound) {
+		return true
+	}
+	var httpErr events.HTTPError
+	if errors.As(err, &httpErr) {
+		switch httpErr.Resp.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Client) refreshAuthToken(pushKeyOverride *PushKeys) error {
 	if c.AuthData.Browser == nil || (time.Until(c.AuthData.TachyonExpiry) > RefreshTachyonBuffer && pushKeyOverride == nil) {
 		return nil
@@ -453,7 +551,11 @@ func (c *Client) refreshAuthToken(pushKeyOverride *PushKeys) error {
 	timestamp := time.Now().UnixMilli() * 1000
 
 	signBytes := sha256.Sum256([]byte(fmt.Sprintf("%s:%d", requestID, timestamp)))
-	sig, err := ecdsa.SignASN1(rand.Reader, jwk.GetPrivateKey(), signBytes[:])
+	privKey, err := jwk.GetPrivateKey()
+	if err != nil {
+		return err
+	}
+	sig, err := ecdsa.SignASN1(rand.Reader, privKey, signBytes[:])
 	if err != nil {
 		return err
 	}

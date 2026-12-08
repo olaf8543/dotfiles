@@ -140,6 +140,16 @@ Then pair that one:
 
 The index is saved with the session, so reconnects keep using it.
 
+**The index can move.** It is the account's place in the browser's sign-in
+order, not a property of the account. When Google signs the browser out of
+every account and you sign back into fewer, or in a different order, the paired
+account changes index. The saved one then reaches the wrong account, or none,
+and every request answers `HTTP 401` even though the cookies are fine. The
+pairing survives this. Run `gmessagesd accounts` to find the new index, stop
+the daemon (a running one writes its old index back on the next cookie
+rotation), set `auth_user` in `~/.local/state/gmessagesd/session.json` to it,
+and press `r` in the panel.
+
 ### QR pairing
 
 `gmessagesd login-qr` still works against Google's servers, and the web client
@@ -758,22 +768,39 @@ pkill -f "^qs -p /home/oh/shell" && ~/.local/bin/caelestia-shell-omarchy
 
 ## The libgm fork
 
-`third_party/mautrix-gmessages` is upstream v0.2608.0 (see its
-`UPSTREAM-VERSION`) with three local changes, each marked
-`LOCAL PATCH (gmessagesd)`:
+`third_party/mautrix-gmessages` is upstream `main` at `cdbe4a46c3`
+(2026-11-23, after v0.2611.0; see its `UPSTREAM-VERSION`) with these local
+changes, each marked `LOCAL PATCH (gmessagesd)`:
 
 - `pkg/libgm/client.go`: an `AuthUser` field on `AuthData`, persisted with the
   session, and the `X-Goog-AuthUser` header it sets on every authenticated
   request. Index 0 sends no header, so single-account traffic is byte-identical
-  to upstream.
-- `pkg/libgm/pair_google.go`: the device lookup lifted out of `StartGaiaPairing`
-  into `findPrimaryDevices`, unchanged.
-- `pkg/libgm/pair_google.go`: `CountPairedDevices`, which asks the same question
-  without starting a pairing session. That is what `accounts` probes each index
-  with.
+  to upstream. `CopyForRepair` carries it over, so a re-pair stays on the same
+  account.
+- `pkg/libgm/pair_google.go`: `CountPairedDevices`, which asks how many phones
+  the account has without starting a pairing session. That is what `accounts`
+  probes each index with. It is built on upstream's own
+  `getGaiaPrimaryDevices`, so the device lookup is no longer patched.
 
-To move to a newer upstream: copy the new version over the directory, reapply
-the three patches (grep for `LOCAL PATCH`), update `UPSTREAM-VERSION`, rebuild.
+To move to a newer upstream, replay the patch rather than copying over it:
+clone upstream, branch from the commit in `UPSTREAM-VERSION`, copy the two
+patched files on top and commit, `git rebase` onto the new upstream, resolve,
+then `git archive` the result over the directory. Update `UPSTREAM-VERSION`,
+then `go mod tidy`, `go build -o gmessagesd .` and `go test -race ./...`.
+
+Two upstream changes in the 2026-11 rebase that the daemon had to follow:
+
+- `NewClient` takes the HTTP settings. `newClient` in `session.go` passes the
+  timeouts libgm used to hard-code.
+- `AuthData.MarshalJSON` takes the cookie read lock itself, so `saveSession`
+  no longer does.
+
+Pairing with `login` fails with `unknown error pairing: 3/CLIENT_ATTESTATION_MISSING`
+when the phone runs a Google Messages beta build, which demands an attestation
+libgm cannot produce
+([mautrix/gmessages#91](https://github.com/mautrix/gmessages/issues/91)). The
+fix is on the phone: leave the beta and install the stable app. An existing
+pairing keeps working either way.
 
 ## What this cannot do
 
@@ -791,8 +818,8 @@ the three patches (grep for `LOCAL PATCH`), update `UPSTREAM-VERSION`, rebuild.
 - A notification carries no action, so clicking it does not open the thread.
 - Nothing tells the other side that you are typing. The indicator is one way.
 - The protocol is reverse-engineered. It breaks when Google changes it, and the
-  fix is a newer `mautrix-gmessages`: `go get -u go.mau.fi/mautrix-gmessages`
-  then rebuild.
+  fix is a newer `mautrix-gmessages`, rebased in the way "The libgm fork"
+  describes. `go get -u` does nothing while the `replace` is in `go.mod`.
 - Cookies rotate, and the daemon can only follow them while the browser stays
   signed in to Google. Signed out there, it is `gmessagesd cookies` (or `login`)
   again.

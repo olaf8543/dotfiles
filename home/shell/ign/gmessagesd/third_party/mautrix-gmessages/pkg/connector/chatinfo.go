@@ -19,11 +19,13 @@ package connector
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/exmaps"
 	"go.mau.fi/util/jsontime"
 	"go.mau.fi/util/ptr"
 	"maunium.net/go/mautrix/bridgev2"
@@ -31,6 +33,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
 
+	"go.mau.fi/mautrix-gmessages/pkg/libgm"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
 )
 
@@ -48,7 +51,7 @@ func (gc *GMConnector) FillPortalBridgeInfo(portal *bridgev2.Portal, content *ev
 }
 
 func (gc *GMClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
-	conversationID, err := gc.ParsePortalID(portal.ID)
+	conversationID, err := gc.conversationIDForPortal(ctx, portal)
 	if err != nil {
 		return nil, err
 	}
@@ -56,10 +59,12 @@ func (gc *GMClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*
 	conv, err := gc.Client.GetConversation(ctx, conversationID)
 	if err != nil {
 		return nil, err
+	} else if conv == nil {
+		return nil, fmt.Errorf("conversation not found")
 	}
 	gc.chatInfoCache.Set(conversationID, conv)
 	switch conv.GetStatus() {
-	case gmproto.ConversationStatus_SPAM_FOLDER, gmproto.ConversationStatus_BLOCKED_FOLDER, gmproto.ConversationStatus_DELETED:
+	case gmproto.ConversationStatus_SPAM_FOLDER, gmproto.ConversationStatus_DELETED, gmproto.ConversationStatus_TRASH_FOLDER:
 		return nil, fmt.Errorf("conversation is in a blocked status: %s", conv.GetStatus())
 	}
 	return gc.wrapChatInfo(ctx, conv)
@@ -67,6 +72,23 @@ func (gc *GMClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*
 
 func (gc *GMClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*bridgev2.UserInfo, error) {
 	return nil, nil
+}
+
+func getOtherUserPhone(conv *gmproto.Conversation) string {
+	if conv.IsGroupChat {
+		return ""
+	}
+	nonSelfNumbers := make(exmaps.Set[string])
+	for _, pcp := range conv.Participants {
+		if pcp.IsMe || !pcp.IsVisible || pcp.ID.Number == "" {
+			continue
+		}
+		nonSelfNumbers.Add(normalizeIdentifier(pcp.ID))
+	}
+	if len(nonSelfNumbers) != 1 {
+		return ""
+	}
+	return nonSelfNumbers.AsList()[0]
 }
 
 func (gc *GMClient) wrapChatInfo(ctx context.Context, conv *gmproto.Conversation) (*bridgev2.ChatInfo, error) {
@@ -98,6 +120,7 @@ func (gc *GMClient) wrapChatInfo(ctx context.Context, conv *gmproto.Conversation
 				event.EventReaction:    eventsDefaultPL,
 				event.EventRedaction:   0,
 				event.BeeperDeleteChat: 0,
+				event.BeeperBlockUser:  0,
 			},
 			UsersDefault:  ptr.Ptr(0),
 			EventsDefault: ptr.Ptr(eventsDefaultPL),
@@ -109,6 +132,7 @@ func (gc *GMClient) wrapChatInfo(ctx context.Context, conv *gmproto.Conversation
 		},
 	}
 	hasSelf := false
+	nonSelfNumbers := make(exmaps.Set[string])
 	for _, pcp := range conv.Participants {
 		if pcp.IsMe {
 			hasSelf = true
@@ -116,22 +140,26 @@ func (gc *GMClient) wrapChatInfo(ctx context.Context, conv *gmproto.Conversation
 				log.Debug().Any("participant", pcp).Msg("Added conversation participant to self participant IDs")
 				userLoginChanged = true
 			}
-		} else if pcp.ID.Number == "" {
-			log.Warn().Any("participant", pcp).Msg("No number found in non-self participant entry")
 		} else if !pcp.IsVisible {
 			log.Debug().Any("participant", pcp).Msg("Ignoring fake participant")
+		} else if pcp.ID.Number == "" {
+			log.Warn().Any("participant", pcp).Msg("No number found in non-self participant entry")
 		} else {
 			userID := gc.MakeUserID(pcp.ID.ParticipantID)
 			ghost, err := gc.Main.br.GetGhostByID(ctx, userID)
 			if err != nil {
 				return nil, err
 			}
+			nonSelfNumbers.Add(normalizeIdentifier(pcp.ID))
 			members.MemberMap[userID] = bridgev2.ChatMember{
 				EventSender: bridgev2.EventSender{Sender: gc.MakeUserID(pcp.ID.ParticipantID)},
-				UserInfo:    gc.wrapParticipantInfo(ghost, pcp),
+				UserInfo:    gc.wrapParticipantInfo(ctx, ghost, pcp),
 				PowerLevel:  ptr.Ptr(50),
 			}
 		}
+	}
+	if roomType == database.RoomTypeDM && len(members.MemberMap) == 1 {
+		return nil, fmt.Errorf("no other members found in DM conversation %s", conv.ConversationID)
 	}
 	// Override read-only flag for group chats to avoid race conditions. When created, groups are
 	// initially read-only and turn writable very quickly. They're not read-only in any other case
@@ -157,10 +185,11 @@ func (gc *GMClient) wrapChatInfo(ctx context.Context, conv *gmproto.Conversation
 		avatar = gc.makeGroupAvatarFromURL(conv.GroupAvatarURL)
 	}
 	return &bridgev2.ChatInfo{
-		Name:    name,
-		Members: members,
-		Type:    &roomType,
-		Avatar:  avatar,
+		Name:        name,
+		UserBlocked: ptr.Ptr(conv.Status == gmproto.ConversationStatus_BLOCKED_FOLDER),
+		Members:     members,
+		Type:        &roomType,
+		Avatar:      avatar,
 		UserLocal: &bridgev2.UserLocalPortalInfo{
 			Tag: &tag,
 		},
@@ -179,7 +208,10 @@ func (gc *GMClient) wrapChatInfo(ctx context.Context, conv *gmproto.Conversation
 				meta.OutgoingID = conv.DefaultOutgoingID
 				changed = true
 			}
-			changed = meta.updateFromStableIdentity(gc.computeStableIdentity(conv)) || changed
+			if meta.LegacyStableID != "" {
+				meta.LegacyStableID = ""
+				changed = true
+			}
 			return
 		},
 	}, nil
@@ -196,12 +228,15 @@ func (gc *GMClient) makeGroupAvatarFromURL(url string) *bridgev2.Avatar {
 }
 
 const MinAvatarUpdateInterval = 24 * time.Hour
+const avatarFetchTimeoutCooldown = 10 * time.Minute
 
 func (gc *GMClient) updateGhostAvatar(ctx context.Context, ghost *bridgev2.Ghost) (bool, error) {
 	meta := ghost.Metadata.(*GhostMetadata)
-	if time.Since(meta.AvatarUpdateTS.Time) < MinAvatarUpdateInterval {
+	if time.Since(meta.AvatarUpdateTS.Time) < MinAvatarUpdateInterval || !gc.PhoneResponding {
 		return false, nil
 	} else if meta.ContactID == "" && !phoneNumberMightHaveAvatar(meta.Phone) {
+		return false, nil
+	} else if time.Since(time.Unix(0, gc.avatarFetchTimedOutAt.Load())) < avatarFetchTimeoutCooldown {
 		return false, nil
 	}
 	participantID, err := gc.ParseUserID(ghost.ID)
@@ -209,6 +244,9 @@ func (gc *GMClient) updateGhostAvatar(ctx context.Context, ghost *bridgev2.Ghost
 		return false, err
 	}
 	resp, err := gc.Client.GetParticipantThumbnail(ctx, participantID)
+	if errors.Is(err, libgm.ErrPhoneNotResponding) {
+		gc.avatarFetchTimedOutAt.Store(time.Now().UnixNano())
+	}
 	if err != nil {
 		return false, fmt.Errorf("failed to get participant thumbnail: %w", err)
 	}
@@ -233,8 +271,9 @@ func phoneNumberMightHaveAvatar(phone string) bool {
 	return strings.HasSuffix(phone, ".goog") || phone == GeminiPhoneNumber
 }
 
-func (gc *GMClient) wrapParticipantInfo(ghost *bridgev2.Ghost, contact *gmproto.Participant) *bridgev2.UserInfo {
+func (gc *GMClient) wrapParticipantInfo(ctx context.Context, ghost *bridgev2.Ghost, contact *gmproto.Participant) *bridgev2.UserInfo {
 	return gc.makeUserInfo(
+		ctx,
 		ghost,
 		contact.GetID().GetNumber(),
 		contact.GetFormattedNumber(),
@@ -244,8 +283,9 @@ func (gc *GMClient) wrapParticipantInfo(ghost *bridgev2.Ghost, contact *gmproto.
 	)
 }
 
-func (gc *GMClient) wrapContactInfo(ghost *bridgev2.Ghost, contact *gmproto.Contact) *bridgev2.UserInfo {
+func (gc *GMClient) wrapContactInfo(ctx context.Context, ghost *bridgev2.Ghost, contact *gmproto.Contact) *bridgev2.UserInfo {
 	return gc.makeUserInfo(
+		ctx,
 		ghost,
 		contact.GetNumber().GetNumber(),
 		contact.GetNumber().GetFormattedNumber(),
@@ -255,14 +295,52 @@ func (gc *GMClient) wrapContactInfo(ghost *bridgev2.Ghost, contact *gmproto.Cont
 	)
 }
 
-func (gc *GMClient) makeUserInfo(ghost *bridgev2.Ghost, phone, formattedNumber, contactID, fullName, firstName string) *bridgev2.UserInfo {
+func (gc *GMClient) inheritNameByPhone(ctx context.Context, phone string) string {
+	ghosts, err := gc.Main.br.DB.Ghost.GetByMetadata(ctx, "phone", phone)
+	if err != nil {
+		zerolog.Ctx(ctx).Err(err).Str("phone", phone).Msg("Failed to look up ghosts by phone number")
+		return ""
+	}
+	for _, ghost := range ghosts {
+		meta, ok := ghost.Metadata.(*GhostMetadata)
+		if !ok || !meta.HasName || ghost.Name == "" {
+			continue
+		}
+		// The bridge database is shared between logins, so only consider our own ghosts.
+		if prefix, _ := parseAnyID(string(ghost.ID)); prefix != gc.Meta.IDPrefix {
+			continue
+		}
+		return ghost.Name
+	}
+	return ""
+}
+
+func (gc *GMClient) makeUserInfo(ctx context.Context, ghost *bridgev2.Ghost, phone, formattedNumber, contactID, fullName, firstName string) *bridgev2.UserInfo {
 	var identifiers []string
 	if phone != "" {
 		identifiers = append(identifiers, fmt.Sprintf("tel:%s", phone))
 	}
-	name := ptr.Ptr(gc.Main.Config.FormatDisplayname(formattedNumber, fullName, firstName))
+	meta := ghost.Metadata.(*GhostMetadata)
 	hasName := fullName != "" || firstName != ""
-	if !hasName && ghost.Metadata.(*GhostMetadata).HasName {
+	if !hasName && !meta.HasName && phone != "" {
+		var source string
+		if contact := gc.lookupContactByNumber(ctx, phone); contact.GetName() != "" {
+			fullName = contact.GetName()
+			contactID = contact.GetContactID()
+			hasName, source = true, "contact list"
+		} else if inherited := gc.inheritNameByPhone(ctx, phone); inherited != "" {
+			fullName = inherited
+			hasName, source = true, "previous ghost"
+		}
+		if hasName {
+			zerolog.Ctx(ctx).Debug().
+				Str("phone", phone).
+				Str("name_source", source).
+				Msg("Resolved name for participant that arrived without one")
+		}
+	}
+	name := ptr.Ptr(gc.Main.Config.FormatDisplayname(formattedNumber, fullName, firstName))
+	if !hasName && meta.HasName {
 		name = nil
 	}
 	return &bridgev2.UserInfo{

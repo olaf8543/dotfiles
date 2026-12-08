@@ -6,12 +6,31 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
+	"github.com/rs/zerolog"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm"
+	"go.mau.fi/util/exhttp"
 )
 
 // errNoSession means the daemon has never been paired on this machine.
 var errNoSession = errors.New("no saved session; run `gmessagesd login` first")
+
+// httpSettings are the timeouts every libgm client is built with: libgm's own
+// from before it took them from its caller, so a request that hangs gives up
+// on the schedule it always has. The long poll gets its own longer limit
+// inside libgm.
+var httpSettings = exhttp.ClientSettings{
+	TLSHandshakeTimeout:   10 * time.Second,
+	ResponseHeaderTimeout: 20 * time.Second,
+	GlobalTimeout:         2 * time.Minute,
+}.WithDialTimeout(10 * time.Second)
+
+// newClient is a libgm client for one session, with no push keys: the daemon
+// holds a long poll open instead of receiving web push.
+func newClient(auth *libgm.AuthData, log zerolog.Logger) *libgm.Client {
+	return libgm.NewClient(auth, nil, log, httpSettings)
+}
 
 // loadSession reads the paired session from disk.
 func loadSession() (*libgm.AuthData, error) {
@@ -35,16 +54,16 @@ func loadSession() (*libgm.AuthData, error) {
 // saveSession persists the session atomically, so a crash mid-write cannot
 // leave a truncated file that would force a re-pair.
 //
-// libgm mutates Cookies from HTTP responses on its own goroutines, so the read
-// side of the cookie lock is held for the whole marshal.
+// libgm mutates Cookies from HTTP responses on its own goroutines. AuthData's
+// own MarshalJSON holds the read side of the cookie lock for the marshal, so
+// taking it here too would read-lock it twice, which deadlocks when a writer
+// queues between the two.
 func saveSession(auth *libgm.AuthData) error {
 	path, err := sessionPath()
 	if err != nil {
 		return err
 	}
-	auth.CookiesLock.RLock()
 	raw, err := json.Marshal(auth)
-	auth.CookiesLock.RUnlock()
 	if err != nil {
 		return fmt.Errorf("serialise session: %w", err)
 	}

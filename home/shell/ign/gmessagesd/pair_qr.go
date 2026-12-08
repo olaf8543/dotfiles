@@ -31,7 +31,7 @@ const qrPairTimeout = 5 * time.Minute
 // after about two weeks.
 func runQRLogin(log zerolog.Logger) error {
 	auth := libgm.NewAuthData()
-	client := libgm.NewClient(auth, nil, log.With().Str("component", "libgm").Logger())
+	client := newClient(auth, log.With().Str("component", "libgm").Logger())
 	defer client.Disconnect()
 
 	paired := make(chan error, 1)
@@ -46,7 +46,7 @@ func runQRLogin(log zerolog.Logger) error {
 		}
 	})
 
-	code, err := client.StartLogin()
+	code, err := client.StartLogin(log.WithContext(context.Background()))
 	if err != nil {
 		return fmt.Errorf("start QR pairing: %w", err)
 	}

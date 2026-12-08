@@ -1,7 +1,56 @@
+# v26.11
+
+* Added support for bridging location messages to Matrix.
+* Added read receipt sync when resyncing chat list.
+* Added more descriptive error when a send fails and the phone has no SIM card.
+* Added support for renaming RCS groups from Matrix.
+* Changed relogin to fail if the previously paired phone ID no longer exists.
+  * When this happens, make a new login and log out the old one manually instead
+    of using the relogin command.
+* Reduced long polling stream read buffer to save some memory.
+* Changed message handling to prevent replacing already bridged media with an
+  unavailable media placeholder.
+* Fixed Google account pairing failing when the ephemeral public key is shorter
+  than expected.
+* Fixed reading chat/user IDs from messages when the phone sends them in a new
+  format.
+
+# v26.10
+
+* Added support for re-pairing with existing cookies by just tapping the emoji
+  on your phone.
+* Added support for blocking and unblocking users.
+* Changed Google logins to use a potentially more stable ID, so that relogins
+  wouldn't have to delete all bridged rooms.
+* Changed room capabilities to reject captions in RCS chats.
+* Changed message bridging to drop reply metadata if the target was sent over
+  SMS even though the chat is currently RCS.
+* Fixed pending events not being acked on logout, which leads to old events
+  being replayed if the same cookies are used to relogin.
+
+# v26.09
+
+* Bumped minimum Go version to 1.26.
+* Added deduplication to reuse rooms when the internal conversation ID of a
+  direct chat changes.
+* Added more automatic resyncing if the connection appears stalled.
+* Added handling for the push throttle state that the mobile app goes into in
+  some cases.
+* Added retrying for acknowledging incoming messages to ensure the connection
+  doesn't get stuck due to failed acks.
+* Refactored phone pinging.
+* Changed media downloads to stream large files via the disk instead of storing
+  in memory.
+* Changed chat sync to not bridge empty DMs with no other members.
+* Fixed lack of error notice if the phone doesn't respond when the bridge is
+  restarted.
+
 # v26.08
 
 * Added code to prepare for stable portal identifiers.
-  * **You must upgrade to this release before upgrading to a newer version.**
+  * ~~You must upgrade to this release before upgrading to a newer version.~~
+    The migration to stable portal identifiers has been cancelled, as it turned
+    out the identifiers were unstable.
 * Updated Docker image to Alpine 3.24.
 * Made ghost avatars update faster when contact entry is replaced.
 * Fixed format of transaction IDs used to send messages.

@@ -28,6 +28,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -51,7 +52,9 @@ const (
 
 const (
 	pairingErrMsgNoDevices          = "No devices found. Make sure you've enabled account pairing in the Google Messages app on your phone."
-	pairingErrPhoneNotResponding    = "Phone not responding. Make sure your phone is connected to the internet and that account pairing is enabled in the Google Messages app. You may need to keep the app open and/or disable battery optimizations. Alternatively, try QR pairing"
+	pairingErrPhoneNotResponding    = "Phone not responding. Make sure your phone is connected to the internet and that account pairing is enabled in the Google Messages app. You may need to keep the app open and/or disable battery optimizations."
+	pairingErrMsgPhoneInactive      = "Google Messages on your phone hasn't connected to this Google account recently. Open Google Messages on your phone, tap your profile picture, then Device pairing, and make sure it's signed in with the same Google account. Then try again."
+	pairingErrMsgPhoneNotFound      = "Your phone isn't ready for pairing. Open Google Messages on your phone, then try again. If you switched to a different phone, remove this account and add it again."
 	pairingErrMsgIncorrectEmoji     = "Incorrect emoji chosen on phone, please try again"
 	pairingErrMsgCallerNoPermission = "That Google Account doesn't seem to have permission to use Google Messages for Web"
 	pairingErrMsgCancelled          = "Pairing cancelled on phone"
@@ -65,14 +68,16 @@ const (
 var (
 	ErrPairNoDevices          = bridgev2.RespError{Err: pairingErrMsgNoDevices, ErrCode: "FI.MAU.GMESSAGES.PAIR_NO_DEVICES", StatusCode: http.StatusBadRequest}
 	ErrPairPhoneNotResponding = bridgev2.RespError{Err: pairingErrPhoneNotResponding, ErrCode: "FI.MAU.GMESSAGES.PAIR_INIT_TIMEOUT", StatusCode: http.StatusBadRequest}
+	ErrPairPhoneNotFound      = bridgev2.RespError{Err: pairingErrMsgPhoneNotFound, ErrCode: "FI.MAU.GMESSAGES.PAIR_PHONE_NOT_FOUND", StatusCode: http.StatusBadRequest}
+	ErrPairPhoneInactive      = bridgev2.RespError{Err: pairingErrMsgPhoneInactive, ErrCode: "FI.MAU.GMESSAGES.PAIR_PHONE_INACTIVE", StatusCode: http.StatusBadRequest}
 	ErrPairIncorrectEmoji     = bridgev2.RespError{Err: pairingErrMsgIncorrectEmoji, ErrCode: "FI.MAU.GMESSAGES.PAIR_INCORRECT_EMOJI", StatusCode: http.StatusBadRequest}
 	ErrPairCancelled          = bridgev2.RespError{Err: pairingErrMsgCancelled, ErrCode: "FI.MAU.GMESSAGES.PAIR_CANCELLED", StatusCode: http.StatusBadRequest}
 	ErrPairTimeout            = bridgev2.RespError{Err: pairingErrMsgTimeout, ErrCode: "FI.MAU.GMESSAGES.PAIR_TIMEOUT", StatusCode: http.StatusBadRequest}
 	ErrPairQRTimeout          = bridgev2.RespError{Err: pairingErrMsgQRTimeout, ErrCode: "FI.MAU.GMESSAGES.PAIR_QR_TIMEOUT", StatusCode: http.StatusBadRequest}
 	ErrPairCallerNoPermission = bridgev2.RespError{Err: pairingErrMsgCallerNoPermission, ErrCode: "FI.MAU.GMESSAGES.ACCOUNT_CANT_PAIR", StatusCode: http.StatusBadRequest}
-	ErrPairStartUnknown       = bridgev2.RespError{Err: pairingErrMsgStartUnknown, ErrCode: "M_UNKNOWN", StatusCode: http.StatusInternalServerError}
-	ErrPairWaitUnknown        = bridgev2.RespError{Err: pairingErrMsgWaitUnknown, ErrCode: "M_UNKNOWN", StatusCode: http.StatusInternalServerError}
-	ErrPairQRRefreshUnknown   = bridgev2.RespError{Err: pairingErrMsgQRRefreshUnknown, ErrCode: "M_UNKNOWN", StatusCode: http.StatusInternalServerError}
+	ErrPairStartUnknown       = bridgev2.RespError(mautrix.MUnknown.WithMessage(pairingErrMsgStartUnknown))
+	ErrPairWaitUnknown        = bridgev2.RespError(mautrix.MUnknown.WithMessage(pairingErrMsgWaitUnknown))
+	ErrPairQRRefreshUnknown   = bridgev2.RespError(mautrix.MUnknown.WithMessage(pairingErrMsgQRRefreshUnknown))
 )
 
 var LoginFlows = []bridgev2.LoginFlow{{
@@ -96,7 +101,7 @@ func (gc *GMConnector) CreateLogin(ctx context.Context, user *bridgev2.User, flo
 	case LoginFlowIDQR:
 		return &QRLoginProcess{Main: gc, User: user, MaxAttempts: 6}, nil
 	default:
-		return nil, fmt.Errorf("unknown login flow %s", flowID)
+		return nil, bridgev2.ErrInvalidLoginFlowID
 	}
 }
 
@@ -107,13 +112,20 @@ type QRLoginProcess struct {
 	PairSuccess chan *gmproto.PairedData
 	PrevStart   time.Time
 	MaxAttempts int
+
+	bgCancel context.CancelFunc
 }
 
 var _ bridgev2.LoginProcessDisplayAndWait = (*QRLoginProcess)(nil)
 
 func (ql *QRLoginProcess) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
 	ql.PairSuccess = make(chan *gmproto.PairedData)
-	ql.Client = libgm.NewClient(libgm.NewAuthData(), nil, ql.User.Log.With().Str("component", "libgm").Str("parent_action", "qr pair").Logger())
+	ql.Client = libgm.NewClient(
+		libgm.NewAuthData(),
+		nil,
+		ql.User.Log.With().Str("component", "libgm").Str("parent_action", "qr pair").Logger(),
+		ql.Main.br.GetHTTPClientSettings(),
+	)
 	ql.Client.SetEventHandler(func(evt any) {
 		ql.Client.Logger.Warn().Type("event_type", evt).Msg("Unexpected pre-pairing event")
 	})
@@ -125,7 +137,9 @@ func (ql *QRLoginProcess) Start(ctx context.Context) (*bridgev2.LoginStep, error
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrPairStartUnknown, err)
 	}
-	qr, err := ql.Client.StartLogin()
+	bgCtx, bgCancel := context.WithCancel(ql.Client.Logger.WithContext(ql.Main.br.BackgroundCtx))
+	ql.bgCancel = bgCancel
+	qr, err := ql.Client.StartLogin(bgCtx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrPairStartUnknown, err)
 	}
@@ -145,6 +159,9 @@ func (ql *QRLoginProcess) Cancel() {
 	if ql.Client != nil {
 		ql.Client.Disconnect()
 	}
+	if c := ql.bgCancel; c != nil {
+		c()
+	}
 }
 
 const QRExpiryTime = 30 * time.Second
@@ -153,16 +170,21 @@ func (ql *QRLoginProcess) Wait(ctx context.Context) (*bridgev2.LoginStep, error)
 	after := time.NewTimer(time.Until(ql.PrevStart.Add(QRExpiryTime)))
 	select {
 	case data := <-ql.PairSuccess:
+		defer func() {
+			if c := ql.bgCancel; c != nil {
+				c()
+			}
+		}()
 		return ql.Main.finishLogin(ctx, ql.User, ql.Client, true, data.GetMobile().GetSourceID(), "")
 	case <-after.C:
 		ql.MaxAttempts--
 		if ql.MaxAttempts <= 0 {
-			ql.Client.Disconnect()
+			ql.Cancel()
 			return nil, ErrPairQRTimeout
 		}
 		newQR, err := ql.Client.RefreshPhoneRelay()
 		if err != nil {
-			ql.Client.Disconnect()
+			ql.Cancel()
 			return nil, fmt.Errorf("%w: %w", ErrPairQRRefreshUnknown, err)
 		}
 		ql.PrevStart = time.Now()
@@ -176,7 +198,7 @@ func (ql *QRLoginProcess) Wait(ctx context.Context) (*bridgev2.LoginStep, error)
 			},
 		}, nil
 	case <-ctx.Done():
-		ql.Client.Disconnect()
+		ql.Cancel()
 		return nil, ctx.Err()
 	}
 }
@@ -187,6 +209,8 @@ type GoogleLoginProcess struct {
 	Client   *libgm.Client
 	Sess     *libgm.PairingSession
 	Override *bridgev2.UserLogin
+
+	bgCancel context.CancelFunc
 }
 
 var (
@@ -237,6 +261,9 @@ func (gl *GoogleLoginProcess) Cancel() {
 	if gl.Client != nil {
 		gl.Client.Disconnect()
 	}
+	if c := gl.bgCancel; c != nil {
+		c()
+	}
 }
 
 func (gl *GoogleLoginProcess) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
@@ -246,66 +273,110 @@ func (gl *GoogleLoginProcess) Start(ctx context.Context) (*bridgev2.LoginStep, e
 func (gl *GoogleLoginProcess) StartWithOverride(ctx context.Context, override *bridgev2.UserLogin) (*bridgev2.LoginStep, error) {
 	meta := override.Metadata.(*UserLoginMetadata)
 	// Only allow reauth if the target login has crypto keys and was signed in with Google.
-	if meta != nil && meta.Session != nil && meta.Session.TachyonAuthToken != nil && meta.Session.PairingID != uuid.Nil {
+	if meta != nil && meta.Session != nil && meta.Session.TachyonAuthToken != nil && meta.Session.PairingID != uuid.Nil && meta.Session.Mobile != nil {
 		gl.Override = override
+	} else if meta != nil && meta.Session != nil && meta.Session.HasCookies() {
+		step, err := gl.submitWithAuthData(ctx, meta.Session.CopyForRepair(), true)
+		if step != nil || err != nil {
+			return step, err
+		}
 	}
 	return loginStepCookies, nil
 }
 
+func (gl *GoogleLoginProcess) doOverrideLogin(ctx context.Context, cookies map[string]string) (*bridgev2.LoginStep, error) {
+	meta := gl.Override.Metadata.(*UserLoginMetadata)
+	cli := gl.Override.Client.(*GMClient)
+	if meta.Session == nil {
+		zerolog.Ctx(ctx).Warn().Msg("No session found for overriding login")
+		return nil, nil
+	}
+	if cli.Client == nil {
+		cli.NewClient()
+	}
+	if cli.Client == nil {
+		zerolog.Ctx(ctx).Warn().Msg("Client wasn't created as expected for overriding login")
+		return nil, nil
+	}
+	bgCtx := cli.Client.Logger.WithContext(gl.Main.br.BackgroundCtx)
+	meta.Session.SetCookies(cookies)
+	zerolog.Ctx(ctx).Debug().Msg("Trying to re-authenticate existing pairing with new cookies")
+	err := cli.Client.FetchConfig(ctx)
+	if err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to fetch config after Google relogin")
+	} else if cli.Client.Config.GetDeviceInfo().GetEmail() != meta.Session.Mobile.GetSourceID() {
+		zerolog.Ctx(ctx).Err(err).
+			Str("old_login", meta.Session.Mobile.GetSourceID()).
+			Str("new_login", cli.Client.Config.GetDeviceInfo().GetEmail()).
+			Msg("Reauthenticated with wrong account")
+	} else if err = cli.Client.Connect(bgCtx); err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to reconnect existing client after Google relogin")
+	} else {
+		err = gl.Override.Save(ctx)
+		if err != nil {
+			err = fmt.Errorf("failed to save cookies after relogin: %w", err)
+		}
+		return &bridgev2.LoginStep{
+			Type:         bridgev2.LoginStepTypeComplete,
+			StepID:       LoginStepIDComplete,
+			Instructions: "Successfully re-authenticated",
+			CompleteParams: &bridgev2.LoginCompleteParams{
+				UserLoginID: gl.Override.ID,
+				UserLogin:   gl.Override,
+			},
+		}, err
+	}
+	meta.Session.SetCookies(nil)
+	return nil, nil
+}
+
 func (gl *GoogleLoginProcess) SubmitCookies(ctx context.Context, cookies map[string]string) (*bridgev2.LoginStep, error) {
 	if gl.Override != nil {
-		meta := gl.Override.Metadata.(*UserLoginMetadata)
-		cli := gl.Override.Client.(*GMClient)
-		if cli.Client == nil {
-			cli.NewClient()
+		success, err := gl.doOverrideLogin(ctx, cookies)
+		if success != nil || err != nil {
+			return success, err
 		}
-		meta.Session.SetCookies(cookies)
-		zerolog.Ctx(ctx).Debug().Msg("Trying to re-authenticate existing pairing with new cookies")
-		err := cli.Client.FetchConfig(ctx)
-		if err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to fetch config after Google relogin")
-		} else if cli.Client.Config.GetDeviceInfo().GetEmail() != meta.Session.Mobile.GetSourceID() {
-			zerolog.Ctx(ctx).Err(err).
-				Str("old_login", meta.Session.Mobile.GetSourceID()).
-				Str("new_login", cli.Client.Config.GetDeviceInfo().GetEmail()).
-				Msg("Reauthenticated with wrong account")
-		} else if err = cli.Client.Connect(); err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to reconnect existing client after Google relogin")
-		} else {
-			err = gl.Override.Save(ctx)
-			if err != nil {
-				err = fmt.Errorf("failed to save cookies after relogin: %w", err)
-			}
-			return &bridgev2.LoginStep{
-				Type:         bridgev2.LoginStepTypeComplete,
-				StepID:       LoginStepIDComplete,
-				Instructions: "Successfully re-authenticated",
-				CompleteParams: &bridgev2.LoginCompleteParams{
-					UserLoginID: gl.Override.ID,
-					UserLogin:   gl.Override,
-				},
-			}, err
-		}
-		meta.Session.SetCookies(nil)
 	}
 	ad := libgm.NewAuthData()
 	ad.Cookies = cookies
-	gl.Client = libgm.NewClient(ad, nil, gl.User.Log.With().Str("component", "libgm").Str("parent_action", "google pair").Logger())
+	return gl.submitWithAuthData(ctx, ad, false)
+}
+
+func (gl *GoogleLoginProcess) submitWithAuthData(ctx context.Context, ad *libgm.AuthData, repair bool) (*bridgev2.LoginStep, error) {
+	gl.Client = libgm.NewClient(
+		ad,
+		nil,
+		gl.User.Log.With().Str("component", "libgm").Str("parent_action", "google pair").Logger(),
+		gl.Main.br.GetHTTPClientSettings(),
+	)
 	gl.Client.SetEventHandler(func(evt any) {
 		gl.Client.Logger.Warn().Type("event_type", evt).Msg("Unexpected pre-pairing event")
 	})
 	err := gl.Client.FetchConfig(ctx)
 	if err != nil {
+		if repair {
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to fetch config to re-pair with existing cookies")
+			return nil, nil
+		}
 		return nil, fmt.Errorf("%w: %w", ErrPairStartUnknown, err)
+	} else if repair && gl.Client.Config.GetDeviceInfo().GetEmail() == "" {
+		zerolog.Ctx(ctx).Debug().Msg("No email found in config, can't re-pair with existing cookies")
+		return nil, nil
 	}
 	var emoji string
-	emoji, gl.Sess, err = gl.Client.StartGaiaPairing(ctx)
+	bgCtx, cancel := context.WithCancel(gl.Client.Logger.WithContext(gl.Main.br.BackgroundCtx))
+	gl.bgCancel = cancel
+	emoji, gl.Sess, err = gl.Client.StartGaiaPairing(ctx, bgCtx)
 	if err != nil {
 		gl.Client.Disconnect()
 		var reqErr events.RequestError
 		switch {
 		case errors.Is(err, libgm.ErrNoDevicesFound):
 			return nil, ErrPairNoDevices
+		case errors.Is(err, libgm.ErrPhoneNotFound):
+			return nil, ErrPairPhoneNotFound
+		case errors.Is(err, libgm.ErrPhoneInactive):
+			return nil, ErrPairPhoneInactive
 		case errors.Is(err, libgm.ErrPairingInitTimeout):
 			return nil, ErrPairPhoneNotResponding
 		case errors.Is(err, events.ErrCallerNoPermission):
@@ -329,6 +400,11 @@ func (gl *GoogleLoginProcess) SubmitCookies(ctx context.Context, cookies map[str
 }
 
 func (gl *GoogleLoginProcess) Wait(ctx context.Context) (*bridgev2.LoginStep, error) {
+	defer func() {
+		if c := gl.bgCancel; c != nil {
+			c()
+		}
+	}()
 	phoneID, err := gl.Client.FinishGaiaPairing(ctx, gl.Sess)
 	if err != nil {
 		gl.Client.Disconnect()
@@ -384,7 +460,7 @@ func (gc *GMConnector) finishLogin(ctx context.Context, user *bridgev2.User, cli
 		// the phone won't recognize the session the bridge will get unpaired.
 		time.Sleep(2 * time.Second)
 	}
-	ul.Client.Connect(ul.Log.WithContext(context.Background()))
+	ul.Client.Connect(ul.Log.WithContext(gc.br.BackgroundCtx))
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeComplete,
 		StepID:       LoginStepIDComplete,

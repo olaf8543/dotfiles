@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/event"
 
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
 )
@@ -45,6 +46,10 @@ func getFailMessage(status gmproto.MessageStatusType) string {
 	case gmproto.MessageStatusType_OUTGOING_FAILED_RECIPIENT_DID_NOT_DECRYPT,
 		gmproto.MessageStatusType_OUTGOING_FAILED_RECIPIENT_DID_NOT_DECRYPT_NO_MORE_RETRY:
 		return "recipient failed to decrypt message"
+	case gmproto.MessageStatusType_OUTGOING_FAILED_TO_ENCRYPT:
+		return "failed to encrypt message"
+	case gmproto.MessageStatusType_OUTGOING_FAILED_RECIPIENT_NEGATIVE_DELIVERY:
+		return "message delivery failed"
 	case gmproto.MessageStatusType_OUTGOING_FAILED_GENERIC:
 		return "generic carrier error, check google messages and try again"
 	case gmproto.MessageStatusType_OUTGOING_FAILED_NO_RETRY_NO_FALLBACK:
@@ -58,13 +63,42 @@ func getFailMessage(status gmproto.MessageStatusType) string {
 	}
 }
 
+const MMSProbablyTooLargeSize = 1024 * 1024
+
+func (gc *GMClient) getGenericFailMessage(msg *gmproto.Message) string {
+	if msg.GetType() < 1 || msg.GetType() > 3 {
+		return ""
+	}
+	if msg.GetType() == 2 {
+		for _, part := range msg.GetMessageInfo() {
+			media := part.GetMediaContent()
+			if media.GetFormat() > gmproto.MediaFormats_IMAGE_UNSPECIFIED && media.GetSize() > MMSProbablyTooLargeSize {
+				return MMSTooLargeMessage
+			}
+		}
+	}
+	if isDefault := gc.Meta.Settings.IsDefaultSMSApp; isDefault != nil && !*isDefault {
+		return NotDefaultSMSAppMessage
+	}
+	return ""
+}
+
 func wrapStatusInError(status gmproto.MessageStatusType) error {
 	errorMessage := getFailMessage(status)
 	if errorMessage == "" {
 		return nil
 	}
 	errCode := errors.New(strings.TrimPrefix(status.String(), "OUTGOING_"))
-	return bridgev2.WrapErrorInStatus(errCode).
+	msgStatus := bridgev2.WrapErrorInStatus(errCode).
 		WithMessage(errorMessage).
+		WithIsCertain(true).
 		WithSendNotice(true)
+	switch status {
+	case gmproto.MessageStatusType_OUTGOING_FAILED_TOO_LARGE:
+		msgStatus = msgStatus.WithErrorReason(event.MessageStatusUnsupported).WithStatus(event.MessageStatusFail)
+	case gmproto.MessageStatusType_OUTGOING_FAILED_NO_RETRY_NO_FALLBACK,
+		gmproto.MessageStatusType_OUTGOING_FAILED_EMERGENCY_NUMBER:
+		msgStatus = msgStatus.WithStatus(event.MessageStatusFail)
+	}
+	return msgStatus
 }

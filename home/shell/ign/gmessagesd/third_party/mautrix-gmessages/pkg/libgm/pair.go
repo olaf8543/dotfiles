@@ -15,13 +15,13 @@ import (
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/util"
 )
 
-func (c *Client) StartLogin() (string, error) {
+func (c *Client) StartLogin(ctx context.Context) (string, error) {
 	registered, err := c.RegisterPhoneRelay()
 	if err != nil {
 		return "", err
 	}
 	c.updateTachyonAuthToken(registered.GetAuthKeyData())
-	go c.doLongPoll(false, false, nil)
+	go c.doLongPoll(ctx, false, false, nil)
 	qr, err := c.GenerateQRCodeData(registered.GetPairingKey())
 	if err != nil {
 		return "", fmt.Errorf("failed to generate QR code: %w", err)
@@ -30,6 +30,9 @@ func (c *Client) StartLogin() (string, error) {
 }
 
 func (c *Client) GenerateQRCodeData(pairingKey []byte) (string, error) {
+	if c == nil {
+		return "", ErrClientIsNil
+	}
 	urlData := &gmproto.URLData{
 		PairingKey: pairingKey,
 		AESKey:     c.AuthData.RequestCrypto.AESKey,
@@ -69,16 +72,23 @@ func (c *Client) completePairing(data *gmproto.PairedData) {
 			// the phone won't recognize the session the bridge will get unpaired.
 			time.Sleep(2 * time.Second)
 
-			err := c.Reconnect()
+			err := c.Reconnect(context.TODO())
 			if err != nil {
-				c.triggerEvent(&events.ListenFatalError{Error: fmt.Errorf("failed to reconnect after pair success: %w", err)})
+				c.Logger.Err(err).Msg("Failed to reconnect after pair success")
 			}
 		}()
 	}
 }
 
 func (c *Client) RegisterPhoneRelay() (*gmproto.RegisterPhoneRelayResponse, error) {
-	key, err := x509.MarshalPKIXPublicKey(c.AuthData.RefreshKey.GetPublicKey())
+	if c == nil {
+		return nil, ErrClientIsNil
+	}
+	pubKey, err := c.AuthData.RefreshKey.GetPublicKey()
+	if err != nil {
+		return nil, err
+	}
+	key, err := x509.MarshalPKIXPublicKey(pubKey)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +150,9 @@ func (c *Client) GetWebEncryptionKey() (*gmproto.WebEncryptionKeyResponse, error
 }
 
 func (c *Client) UnpairBugle() (*gmproto.RevokeRelayPairingResponse, error) {
-	if c.AuthData.TachyonAuthToken == nil || c.AuthData.Browser == nil {
+	if c == nil {
+		return nil, ErrClientIsNil
+	} else if c.AuthData.TachyonAuthToken == nil || c.AuthData.Browser == nil {
 		return nil, nil
 	}
 	payload := &gmproto.RevokeRelayPairingRequest{
@@ -157,7 +169,12 @@ func (c *Client) UnpairBugle() (*gmproto.RevokeRelayPairingResponse, error) {
 }
 
 func (c *Client) Unpair(ctx context.Context) (err error) {
-	if c.AuthData.HasCookies() {
+	if c == nil {
+		return ErrClientIsNil
+	}
+	if c.AuthData.IsGoogleAccount() && c.AuthData.PairingID == uuid.Nil {
+		return nil
+	} else if c.AuthData.HasCookies() {
 		err = c.UnpairGaia(ctx)
 	} else {
 		_, err = c.UnpairBugle()
