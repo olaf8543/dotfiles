@@ -43,5 +43,10 @@ use = "Sonico98/exifaudio"
 rev = "4506f9d"
 hash = "4761fffb60a12d37096c34a356380cdf"
 
+[[plugin.deps]]
+use = "yazi-rs/plugins:mount"
+rev = "f703392"
+hash = "b95f898e6dc60b52edbc415952e14395"
+
 [flavor]
 deps = []

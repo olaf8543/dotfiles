@@ -66,10 +66,7 @@ o.bind("SUPER + SLASH", "Keybindings menu", "omarchy-menu-keybindings")
 
 -- Applications.
 o.bind("SUPER + B", "Browser", "omarchy-launch-browser")
--- spf draws images only over the kitty protocol, which neither Alacritty nor
--- foot speaks, so the default terminal is as good as any. BAT_THEME matches
--- the fish spf wrapper, which this launch bypasses.
-o.bind("SUPER + E", "Superfile", "omarchy-launch-tui --app-id=org.omarchy.spf env BAT_THEME=ansi spf")
+o.bind("SUPER + E", "Yazi", "omarchy-launch-tui --app-id=org.omarchy.yazi yazi")
 o.bind("SUPER + N", "Notes", { launch = "obsidian", focus = "^obsidian$" })
 o.bind("SUPER + SHIFT + E", "File manager", { omarchy = "nautilus" })
 o.bind("SUPER + SHIFT + N", "Obsidian", { launch = "obsidian", focus = "^obsidian$" })

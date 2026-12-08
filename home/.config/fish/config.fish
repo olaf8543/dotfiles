@@ -4,7 +4,7 @@ if status is-interactive
     # Aliases
     source ~/.config/fish/functions/fzf_helper.fish
     source ~/.config/fish/functions/conditional_fetch.fish
-    alias e spf # spf.fish cds on Q, not on q
+    alias e y # y.fish cds on Q, not on q
     source ~/.config/fish/functions/zoxide.fish
     source ~/.config/fish/functions/gcrun.fish
 

@@ -93,3 +93,49 @@ desc = "Open SSHFS options"
 on = "P"
 run = "plugin smart-paste"
 desc = "Paste into the hovered directory or CWD"
+
+[[mgr.prepend_keymap]]
+on = "D"
+run = "plugin mount"
+
+[[mgr.prepend_keymap]]
+on = "z"
+run = "plugin zoxide-popup"
+desc = "Jump to a directory via zoxide"
+
+[[mgr.prepend_keymap]]
+on = "Z"
+run = "plugin fzf"
+desc = "Jump to a file/directory via fzf"
+
+# The `z` picker's keys. zoxide-popup passes each one back to its normal input
+# action (recall history, escape) whenever the picker is closed.
+[[input.prepend_keymap]]
+on = "<Up>"
+run = "mgr:plugin zoxide-popup -- prev"
+desc = "Previous zoxide match, or recall previous input"
+
+[[input.prepend_keymap]]
+on = "<C-p>"
+run = "mgr:plugin zoxide-popup -- prev"
+desc = "Previous zoxide match, or recall previous input"
+
+[[input.prepend_keymap]]
+on = "<Down>"
+run = "mgr:plugin zoxide-popup -- next"
+desc = "Next zoxide match, or recall next input"
+
+[[input.prepend_keymap]]
+on = "<C-n>"
+run = "mgr:plugin zoxide-popup -- next"
+desc = "Next zoxide match, or recall next input"
+
+[[input.prepend_keymap]]
+on = "<Esc>"
+run = "mgr:plugin zoxide-popup -- escape"
+desc = "Close the zoxide picker, or the usual escape"
+
+[[mgr.prepend_keymap]]
+on = "<Esc>"
+run = "plugin unhighlight"
+desc = "Exit visual mode and clear the highlight, or the usual escape"

@@ -1,20 +1,27 @@
 [plugin]
 
+# Every previewer that would draw an image goes through a pixel-* plugin, which
+# draws it as half-block text through chafa. yazi's own image drawing uses
+# terminal graphics, which herdr garbles, or under Alacritty ueberzugpp, which
+# opens a separate Hyprland window and takes focus.
 prepend_previewers = [
-    # Replace video with mediainfo; images fall through to yazi's built-in
-    # image previewer so hovering shows the actual picture
-    { mime = "{audio,video}/*", run = "mediainfo" },
-    { mime = "application/subrip", run = "mediainfo" },
+    { mime = "image/*", run = "pixel-image" },
+    # mediainfo's metadata, with album art and video frames drawn by chafa too
+    { mime = "{audio,video}/*", run = "pixel-media" },
+    { mime = "application/subrip", run = "pixel-media" },
     # Adobe Illustrator (Photoshop is image/vnd.adobe.photoshop, previewed as an image)
-    { mime = "application/postscript", run = "mediainfo" },
+    { mime = "application/postscript", run = "pixel-media" },
+    { mime = "application/pdf", run = "pixel-pdf" },
+    { mime = "font/*", run = "pixel-font" },
+    { mime = "application/ms-opentype", run = "pixel-font" },
 ]
 
+# pixel-media rather than mediainfo, so preloads run under its time limit
 prepend_preloaders = [
-    # Replace video with mediainfo
-    { mime = "{audio,video}/*", run = "mediainfo" },
-    { mime = "application/subrip", run = "mediainfo" },
+    { mime = "{audio,video}/*", run = "pixel-media" },
+    { mime = "application/subrip", run = "pixel-media" },
     # Adobe Illustrator, Adobe Photoshop is image/adobe.photoshop, already handled above
-    { mime = "application/postscript", run = "mediainfo" },
+    { mime = "application/postscript", run = "pixel-media" },
 ]
 
 [preview]

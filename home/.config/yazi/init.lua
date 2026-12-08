@@ -17,3 +17,9 @@ require("bookmarks"):setup({
 		},
 	},
 })
+
+-- Every directory yazi enters counts toward zoxide's ranking, same as `cd` in the shell.
+require("zoxide"):setup({ update_db = true })
+
+-- `z` picker drawn inside yazi. See plugins/zoxide-popup.yazi/main.lua.
+require("zoxide-popup"):setup()
